@@ -874,7 +874,9 @@ export class Controller<HintParams, Presets extends string, Steps extends string
     private getPresetHooks(requested: Presets, resolved: Presets) {
         const slugs = requested === resolved ? [resolved] : [requested, resolved];
         return slugs
-            .map((slug) => (this.options.config.presets[slug] && this.options.config.presets[slug].type !== 'lazy') ? this.options.config.presets[slug].hooks : undefined)
+            .map((slug) => (this.options.config.presets[slug] && this.options.config.presets[slug].type !== 'lazy')
+                ? this.options.config.presets[slug].hooks
+                : undefined)
             .filter((hooks) => hooks !== undefined);
     }
 
@@ -1084,11 +1086,12 @@ export class Controller<HintParams, Presets extends string, Steps extends string
 
         const preset = this.options.config.presets[presetSlug as Presets];
 
-        if (!preset || preset.type === 'combined' || preset.type === 'lazy') {
+        if (!preset || preset.type === 'combined') {
             return false;
         }
 
-        const presetSteps = preset.steps.map((step) => step.slug);
+        const presetSteps =
+            preset.type === 'lazy' ? preset.steps : preset.steps.map((step) => step.slug);
         const passedSteps = this.getPassedSteps(presetSlug);
 
         if (!presetSteps || !passedSteps) {
