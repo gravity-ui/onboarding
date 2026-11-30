@@ -848,7 +848,7 @@ describe('preset mode', function () {
         expect(groupB?.promos.map((p) => p.slug)).toContain('featureB');
     });
 
-    it('reinitialize({keepActive: true}) keeps an in-progress multi-step preset alive', async function () {
+    it('reinitialize() keeps an in-progress multi-step preset alive by default', async function () {
         const onboardingController = new OnboardingController({
             config: {
                 presets: {
@@ -911,7 +911,7 @@ describe('preset mode', function () {
         await waitForNextTick();
         expect(controller.state.base.activePromo).toBe('multiStepFeature');
 
-        controller.reinitialize({keepActive: true});
+        controller.reinitialize();
         await waitForNextTick();
         expect(controller.state.base.activePromo).toBe('multiStepFeature');
 
@@ -942,6 +942,26 @@ describe('hint mode (default) regression', function () {
         await waitForNextTick();
 
         expect(controller.state.base.activePromo).toBe(null);
+    });
+
+    it('reinitialize() keeps the hint open and the slot held (navigation)', async function () {
+        const {options, onboardingController} = getData();
+        const controller = new Controller(options);
+        await controller.ensureInit();
+
+        await onboardingController.stepElementReached({
+            stepSlug: 'showCoolFeature',
+            element: getAnchorElement(),
+        });
+        expect(controller.state.base.activePromo).toBe('coolNewFeature');
+        expect(onboardingController.hintStore.state.open).toBe(true);
+
+        controller.reinitialize();
+        await waitForNextTick();
+
+        // Pause parity: the hint stays, the slot stays held.
+        expect(controller.state.base.activePromo).toBe('coolNewFeature');
+        expect(onboardingController.hintStore.state.open).toBe(true);
     });
 });
 

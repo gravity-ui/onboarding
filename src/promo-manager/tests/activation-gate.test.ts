@@ -281,7 +281,7 @@ describe('activation gate (initType: event)', () => {
         expect(controller.state.base.activeQueue).toEqual([]);
     });
 
-    it('reinitialize() re-queues surviving promos; active promo is dropped', async () => {
+    it('reinitialize() preserves the active promo (pause parity)', async () => {
         const controller = makeEventGatedController();
         await openGate(controller);
         await vi.advanceTimersByTimeAsync(0);
@@ -289,30 +289,8 @@ describe('activation gate (initType: event)', () => {
         await controller.requestStart('ganttPoll');
 
         expect(controller.getActivePromo()).toBe('boardPoll');
-        // boardPoll is active; isAbleToRun returns false for 'active' status,
-        // so only ganttPoll (still pending) survives the re-queue.
+        // Default keep: boardPoll stays active; ganttPoll re-queued behind it.
         controller.reinitialize();
-        expect(controller.getActivePromo()).toBe(null);
-        expect(controller.state.base.activeQueue).toEqual(['ganttPoll']);
-
-        await openGate(controller);
-        await vi.advanceTimersByTimeAsync(0);
-        expect(controller.getActivePromo()).toBe('ganttPoll');
-    });
-
-    it('reinitialize({keepActive: true}) preserves the active promo (pause parity)', async () => {
-        const controller = makeEventGatedController();
-        await openGate(controller);
-        await vi.advanceTimersByTimeAsync(0);
-        await controller.requestStart('boardPoll');
-        await controller.requestStart('ganttPoll');
-
-        expect(controller.getActivePromo()).toBe('boardPoll');
-
-        // Re-arm while keeping the active promo.
-        controller.reinitialize({keepActive: true});
-
-        // boardPoll preserved as active; ganttPoll re-queued behind it.
         expect(controller.getActivePromo()).toBe('boardPoll');
         expect(controller.state.base.activeQueue).toEqual(['ganttPoll']);
 

@@ -206,8 +206,8 @@ export class Controller {
         await this.initializationPromise;
     };
 
-    reinitialize = (options?: {keepActive?: boolean}) => {
-        this.invalidateBaseState(options);
+    reinitialize = () => {
+        this.invalidateBaseState({keepActive: true});
 
         this.initGeneration++;
 
@@ -486,6 +486,7 @@ export class Controller {
                 this.invalidateStartRequests(slug);
             }
         });
+
         this.emitChange();
     };
 

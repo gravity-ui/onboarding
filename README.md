@@ -812,17 +812,21 @@ or in promo conditions, not only in the trigger callback.
 
 ### Multiple onboarding groups
 
-Pass an array of group slugs plus an optional `resolveGroup` mapper to
-distribute presets across independent budget groups:
+Pass an array of group slugs to run independent budget groups. Routing is
+**config-derived**, not mapper-based: a preset is routed to the group that
+declares it in its `promos` list; a preset declared in no integrated group
+falls back to the first group:
 
 ```typescript
 onboarding: {
     getInstance: () => onboardingController,
     groupSlug: ['helpGroup', 'infoGroup'],
-    resolveGroup: (presetSlug) =>
-        presetSlug.startsWith('info_') ? 'infoGroup' : 'helpGroup',
 }
 ```
+
+To place a preset in a specific budget, declare it in that group's `promos`
+list in the promo manager config — group membership is declared in the
+config, never computed per-preset.
 
 ### Deferred initialization (`initType: 'event'`)
 
@@ -856,15 +860,21 @@ logging a debug warning. If the configured event name also matches a promo
 ```typescript
 // Gate all future activation and re-evaluate the queue.
 // Re-arms a fresh listener for the configured init event + timeout fallback.
+// The active promo always survives (pause parity) — safe to call on navigation.
 controller.reinitialize();
 
-// Or preserve the active promo across the re-arm (pause parity).
-// In preset mode an in-progress preset can re-acquire its slot on the next
-// hint attempt, but keepActive avoids the gap entirely.
-controller.reinitialize({keepActive: true});
+// To stop a promo, use the evented APIs before/instead:
+controller.skipPromo('coolNewFeature'); // or cancelPromo / finishPromo
 
 // Open the gate — send the configured event (or let the timeout win).
 controller.sendEvent('app:ready');
 ```
 
-By default the active promo is dropped; pass `{keepActive: true}` to keep it.
+`reinitialize()` never drops the active promo: a drop would be silent (no
+`cancelPromo`/`finishPromo` event, no quota accounting), so it is not
+expressible through it. To stop a promo call `cancelPromo` / `finishPromo`
+(they emit their events) or `skipPromo` (quota-free, emits no event). Note
+that stopping a promo does **not** close an onboarding hint licensed by it —
+the integration maps onboarding→promo only (`closeHint` releases the slot),
+not promo→onboarding. If a hint is on screen when you stop its promo, close
+it yourself (e.g. `onboardingController.closeHint()`).
