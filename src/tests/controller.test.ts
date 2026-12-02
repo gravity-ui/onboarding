@@ -288,7 +288,7 @@ describe('temporary presets', () => {
         expect(options.onSave.state).not.toHaveBeenCalled();
     });
 
-    it('rejects a suggestion for a combined preset that resolves to a temporary preset', async () => {
+    it('rejects a combined preset that selects a temporary preset', async () => {
         const options = getOptionsWithCombined({activePresets: [], suggestedPresets: []});
         const controller = new Controller({
             ...options,
@@ -304,6 +304,7 @@ describe('temporary presets', () => {
         controller.events.subscribe('runPreset', onRunPreset);
 
         expect(await controller.suggestPresetOnce('combinedPreset')).toBe(false);
+        expect(await controller.runPreset('combinedPreset')).toBe(false);
         expect(onRunPreset).not.toHaveBeenCalled();
     });
 
@@ -451,7 +452,23 @@ describe('temporary presets', () => {
 
     it('restarts an active temporary run from its first step', async () => {
         const options = getTemporaryPresetOptions();
-        const controller = new Controller(options);
+        options.getProgressState.mockResolvedValueOnce({
+            presetPassedSteps: {createProject: ['openBoard']},
+            finishedPresets: ['temporaryPreset'],
+        });
+        const onBeforeStart = vi.fn();
+        const controller = new Controller({
+            ...options,
+            config: {
+                presets: {
+                    ...options.config.presets,
+                    temporaryPreset: {
+                        ...options.config.presets.temporaryPreset,
+                        hooks: {onBeforeStart},
+                    },
+                },
+            },
+        });
 
         await controller.runPreset('temporaryPreset');
         await controller.stepElementReached({stepSlug: 'firstHint', element: getAnchorElement()});
@@ -460,9 +477,53 @@ describe('temporary presets', () => {
 
         expect(await controller.suggestPresetOnce('temporaryPreset')).toBe(false);
         expect(controller.hintStore.state.hint?.step.slug).toBe('secondHint');
+
+        const observe = vi.fn();
+        const observeState = (event: string) => {
+            const {base, progress} = controller.getSnapshot();
+
+            observe(event, {
+                active: base.activePresets.includes('temporaryPreset'),
+                passedSteps: progress?.presetPassedSteps.temporaryPreset,
+                finished: progress?.finishedPresets.includes('temporaryPreset'),
+            });
+        };
+        onBeforeStart.mockImplementation(() => observeState('onBeforeStart'));
+        controller.events.subscribe('beforeRunPreset', () => observeState('beforeRunPreset'));
+
         expect(await controller.runPreset('temporaryPreset')).toBe(true);
         await controller.stepElementReached({stepSlug: 'firstHint', element: getAnchorElement()});
+
+        const resetState = {active: false, passedSteps: undefined, finished: true};
+        expect(observe.mock.calls).toEqual([
+            ['onBeforeStart', resetState],
+            ['beforeRunPreset', resetState],
+        ]);
         expect(controller.hintStore.state.hint?.step.slug).toBe('firstHint');
+    });
+
+    it('closes an open persistent hint before announcing the temporary run', async () => {
+        const controller = new Controller(getTemporaryPresetOptions());
+
+        await controller.stepElementReached({
+            stepSlug: 'createSprint',
+            element: getAnchorElement(),
+        });
+        expect(controller.hintStore.state.hint?.preset).toBe('createProject');
+
+        const observe = vi.fn();
+        controller.events.subscribe('closeHint', ({hint, eventSource}) => {
+            observe('closeHint', hint.preset, eventSource);
+        });
+        controller.events.subscribe('runPreset', ({preset}) => {
+            observe('runPreset', preset, controller.hintStore.state.open);
+        });
+
+        expect(await controller.runPreset('temporaryPreset')).toBe(true);
+        expect(observe.mock.calls).toEqual([
+            ['closeHint', 'createProject', 'externalEvent'],
+            ['runPreset', 'temporaryPreset', false],
+        ]);
     });
 
     it.each([

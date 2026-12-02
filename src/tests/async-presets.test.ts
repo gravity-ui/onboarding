@@ -1,5 +1,5 @@
 import {Controller} from '../controller';
-import {getOptions} from './utils';
+import {getOptions, getOptionsWithCombined} from './utils';
 import type {InitOptions} from '../types';
 
 const flushPromises = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -61,6 +61,42 @@ describe('async presets — loader invocation', () => {
             controller.addPreset('asyncA'),
         ]);
 
+        expect(loader).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([false, true])('rejects a temporary suggestion, lazy=%s', async (lazy) => {
+        const options = getOptionsWithCombined({activePresets: [], suggestedPresets: []});
+        const temporaryPreset = {
+            name: 'Temporary preset',
+            persistence: 'temporary' as const,
+            steps: [{slug: 'temporaryStep', name: '', description: ''}],
+        };
+        const presets: InitOptions<object, string, string>['config']['presets'] = {
+            ...options.config.presets,
+        };
+        if (!lazy) presets.temporaryPreset = temporaryPreset;
+
+        const loader = vi.fn(async (): Promise<Record<string, typeof temporaryPreset>> =>
+            lazy ? {temporaryPreset} : {},
+        );
+        const controller = new Controller({
+            ...options,
+            dateNow: () => new Date(Date.UTC(2025, 0, 1)),
+            config: {
+                presets,
+                asyncPresets: loader,
+            },
+        });
+        const beforeSuggest = vi.fn();
+        controller.events.subscribe('beforeSuggestPreset', beforeSuggest);
+
+        expect(await controller.suggestPresetOnce('temporaryPreset')).toBe(false);
+        expect(loader).toHaveBeenCalledTimes(lazy ? 1 : 0);
+        expect(beforeSuggest).not.toHaveBeenCalled();
+
+        expect(await controller.suggestPresetOnce('otherPreset')).toBe(true);
+        expect(await controller.suggestPresetOnce('combinedPreset')).toBe(true);
+        expect(controller.getSnapshot().base.activePresets).toEqual(['otherPreset', 'internal1']);
         expect(loader).toHaveBeenCalledTimes(1);
     });
 

@@ -281,11 +281,13 @@ const onboardingOptions = {
 
 ### Temporary presets
 
-Set `persistence: 'temporary'` on a common or internal preset to keep its active run and passed steps in memory. Use `runPreset` to start it explicitly. Temporary presets are omitted from the wizard and cannot be started by `suggestPresetOnce`.
+Set `persistence: 'temporary'` on a common or internal preset to keep its active run and passed steps in memory. Pass its own slug to `runPreset` to start it explicitly. The wizard, `suggestPresetOnce`, and combined presets skip temporary presets.
 
 Read `controller.state.base.activePresets` and `controller.state.progress?.presetPassedSteps` for live progress in the current tab. Both preset modes use the same step and completion events. The snapshots passed to `onSave` and shared by `MultiTabSyncPlugin` omit temporary activation and steps.
 
 Finishing a run saves the preset in `finishedPresets`. Each explicit `runPreset` call clears that temporary preset's in-memory steps and starts from the first step. The saved completion is preserved during a replay, and the `finishPreset` event is emitted after each run completes. By default, presets use `persistence: 'persistent'`.
+
+On replay, both `onBeforeStart` and `beforeRunPreset` observe the cleared step progress. Starting a preset closes the currently visible hint before emitting `runPreset`.
 
 For a page-scoped run, call `cancelPreset` when leaving the page:
 
@@ -382,6 +384,7 @@ createOnboarding({
 Semantics:
 
 - The loader is invoked **at most once** per controller lifecycle, the first time any preset-body-touching method is called (`runPreset`, `addPreset`, `suggestPresetOnce`, `passStep`, `stepElementReached`, `finishPreset`, `resetPresetProgress`, wizard opening, reading `userPresets`). A disabled controller never triggers the loader.
+- `suggestPresetOnce` skips the loader for a temporary preset in the synchronous configuration. For a preset defined by the loader, it checks eligibility after loading and before notifying suggestion listeners.
 - While the loader is in-flight, concurrent calls share the same promise — no duplicate requests.
 - If the loader rejects, the error is logged and bubbles up to the caller, and the rejection is cached — subsequent calls surface the same error without re-invoking the loader. To retry after a persistent failure (e.g. user clicks "try again"), recreate the controller.
 - Slugs from the async map are still statically inferred — `useOnboardingStep('slugFromAsyncPreset')` remains type-safe.

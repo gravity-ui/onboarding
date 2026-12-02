@@ -7,7 +7,6 @@ import type {
     InitOptions,
     Preset,
     PresetField,
-    PresetHooks,
     PresetStatus,
     ProgressState,
     ReachElementParams,
@@ -302,6 +301,7 @@ export class Controller<HintParams, Presets extends string, Steps extends string
 
     processElementAppearance = async (stepData: ReachElementParams<Presets, Steps>) => {
         const {preset, element, stepSlug} = stepData;
+
         if (!this.state.base.enabled) {
             this.logger.debug('Onboarding is not enabled', preset, stepSlug);
             return;
@@ -310,18 +310,18 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         await this.ensureRunning();
         this.progressLoadedGuard();
 
-        if (!this.state.base.activePresets.includes(preset)) {
-            return;
-        }
-
-        if (this.hintStore.state.open) {
+        if (this.hintStore.state.hint?.step.slug === stepSlug && this.hintStore.state.open) {
+            this.logger.debug('Updating hint anchor', preset, stepSlug);
             this.hintStore.updateHintAnchor({element, step: stepSlug});
-            this.logger.debug('Wait for close current hint', preset, stepSlug);
-            return;
         }
 
         if (this.closedHints.has(stepSlug)) {
             this.logger.debug('Hint for step was shown and closed', preset, stepSlug);
+            return;
+        }
+
+        if (this.hintStore.state.open) {
+            this.logger.debug('Wait for close current hint', preset, stepSlug);
             return;
         }
 
@@ -344,8 +344,7 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         }
 
         const allowRun = await this.events.emit('beforeShowHint', {stepData});
-
-        if (!allowRun || !this.state.base.activePresets.includes(preset)) {
+        if (!allowRun) {
             this.logger.debug('Show hint has been canceled by beforeShowHint event', stepData);
             return;
         }
@@ -361,15 +360,14 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             return;
         }
 
+        if (this.isTemporaryPreset(preset) && !this.state.base.activePresets.includes(preset)) {
+            return;
+        }
+
         this.logger.debug(`Display hint for step ${stepSlug}`);
         this.events.emit('showHint', {preset, step: stepSlug});
 
         this.options.showHint?.({preset, element: currentElement, step});
-
-        if (!this.state.base.activePresets.includes(preset)) {
-            return;
-        }
-
         this.hintStore.showHint({preset, element: currentElement, step});
 
         if (step.passMode === 'onShowHint') {
@@ -545,12 +543,13 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             return false;
         }
 
+        const knownPreset = this.options.config.presets[preset as Presets];
+        if (hasTemporaryPersistence(knownPreset)) return false;
+
         if (this.status !== 'disabled') {
             await this.ensurePresetsLoaded();
-        }
 
-        if (this.isTemporaryPreset(preset)) {
-            return false;
+            if (!knownPreset && this.isTemporaryPreset(preset)) return false;
         }
 
         const allowRun = await this.events.emit('beforeSuggestPreset', {preset});
@@ -560,10 +559,72 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             return false;
         }
 
-        return this.startPreset(preset, false);
+        return this.runPreset(preset);
     };
 
-    runPreset = (preset: string) => this.startPreset(preset, true);
+    runPreset = async (presetToRunSlug: string) => {
+        if (this.status === 'disabled') {
+            return false;
+        }
+
+        await this.ensurePresetsLoaded();
+
+        if (!this.presetExistsGuard(presetToRunSlug)) {
+            return false;
+        }
+
+        const presetToRun = this.options.config.presets[presetToRunSlug];
+        const presetSlug = (
+            presetToRun.type === 'combined' ? await presetToRun.pickPreset() : presetToRunSlug
+        ) as Presets;
+        if (this.isTemporaryPreset(presetSlug)) {
+            if (presetToRun.type === 'combined') return false;
+
+            await this.ensureRunning();
+            this.progressLoadedGuard();
+            await this.cancelResolvedPreset(presetSlug);
+            delete this.state.progress.presetPassedSteps[presetSlug];
+        }
+
+        this.logger.debug('Running preset', presetSlug);
+
+        const presetHooks = this.getPresetHooks(presetToRunSlug, presetSlug);
+        for (const hooks of presetHooks) {
+            await hooks.onBeforeStart?.();
+        }
+
+        await this.events.emit('beforeRunPreset', {preset: presetSlug});
+
+        const {availablePresets, activePresets, suggestedPresets} = this.state.base;
+        if (!availablePresets.includes(presetSlug)) availablePresets.push(presetSlug);
+        if (activePresets.includes(presetSlug)) return false;
+
+        activePresets.push(presetSlug);
+        if (!suggestedPresets.includes(presetSlug)) suggestedPresets.push(presetSlug);
+
+        await this.closeHint();
+
+        const actualPreset = this.options.config.presets[presetSlug] as CommonPreset<
+            HintParams,
+            Steps
+        >;
+        actualPreset.steps?.forEach(({slug}) => {
+            this.closedHints.delete(slug);
+        });
+
+        this.events.emit('runPreset', {preset: presetSlug});
+        for (const hooks of presetHooks) {
+            hooks.onStart?.();
+        }
+
+        this.checkReachedHints();
+
+        await this.updateBaseState();
+
+        this.logger.debug('Preset ran', presetSlug);
+
+        return true;
+    };
 
     cancelPreset = async (preset: string) => {
         if (this.status === 'disabled') return false;
@@ -755,77 +816,6 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         for (const [stepSlug, element] of this.reachedElements) {
             this.stepElementReached({stepSlug, element});
         }
-    }
-
-    private async startPreset(presetToRunSlug: string, allowTemporary: boolean) {
-        if (this.status === 'disabled') {
-            return false;
-        }
-
-        await this.ensurePresetsLoaded();
-
-        if (!this.presetExistsGuard(presetToRunSlug)) {
-            return false;
-        }
-
-        const presetToRun = this.options.config.presets[presetToRunSlug];
-        const presetSlug = (
-            presetToRun.type === 'combined' ? await presetToRun.pickPreset() : presetToRunSlug
-        ) as Presets;
-        const temporary = this.isTemporaryPreset(presetSlug);
-        if (temporary && !allowTemporary) return false;
-
-        this.logger.debug('Running preset', presetSlug);
-
-        const presetHooks = this.getPresetHooks(presetToRunSlug, presetSlug);
-        for (const hooks of presetHooks) {
-            await hooks.onBeforeStart?.();
-        }
-
-        await this.events.emit('beforeRunPreset', {preset: presetSlug});
-
-        if (temporary) {
-            await this.ensureRunning();
-            this.progressLoadedGuard();
-            await this.cancelResolvedPreset(presetSlug);
-            delete this.state.progress.presetPassedSteps[presetSlug];
-        }
-
-        return this.activatePreset(presetSlug, presetHooks, temporary);
-    }
-
-    private async activatePreset(presetSlug: Presets, hooks: PresetHooks[], temporary: boolean) {
-        const {availablePresets, activePresets, suggestedPresets} = this.state.base;
-        if (!availablePresets.includes(presetSlug)) availablePresets.push(presetSlug);
-        if (activePresets.includes(presetSlug)) return false;
-
-        activePresets.push(presetSlug);
-        if (!suggestedPresets.includes(presetSlug)) suggestedPresets.push(presetSlug);
-
-        if (!temporary) {
-            await this.closeHint();
-        }
-
-        const actualPreset = this.options.config.presets[presetSlug] as CommonPreset<
-            HintParams,
-            Steps
-        >;
-        actualPreset.steps?.forEach(({slug}) => {
-            this.closedHints.delete(slug);
-        });
-
-        this.events.emit('runPreset', {preset: presetSlug});
-        for (const presetHooks of hooks) {
-            presetHooks.onStart?.();
-        }
-
-        this.checkReachedHints();
-
-        await this.updateBaseState();
-
-        this.logger.debug('Preset ran', presetSlug);
-
-        return true;
     }
 
     private getPresetHooks(requested: Presets, resolved: Presets) {
