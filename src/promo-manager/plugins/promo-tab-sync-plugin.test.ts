@@ -218,6 +218,83 @@ it('promo canceled in fresh state -> mutate base state', async () => {
 
     expect(controller.state.base.activePromo).not.toEqual('boardPoll');
 });
+it('unrelated fresh progress -> preserve the active promo', async () => {
+    const controller = new Controller({
+        ...testOptions,
+        plugins: [
+            new PromoTabSyncPlugin({
+                stateLSKey: 'someKey',
+                __UNSTABLE__syncState: true,
+            }),
+        ],
+        dateNow: () => DATE_NOW,
+    });
+
+    await controller.ensureInit();
+    await controller.requestStart('boardPoll');
+    expect(controller.state.base.activePromo).toBe('boardPoll');
+
+    // Another tab finished a different promo — boardPoll is untouched.
+    const newValue = {
+        date: DATE_IN_FUTURE,
+        value: {
+            finishedPromos: ['ganttPoll'],
+            progressInfoByPromo: {
+                ganttPoll: {
+                    lastCallTime: DATE_IN_FUTURE,
+                },
+            },
+        },
+    };
+    window.localStorage.setItem('someKey', JSON.stringify(newValue));
+
+    controller.dateNow = () => DATE_IN_FUTURE;
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    await waitForNextTick();
+
+    // Active promo is local runtime state: preserved, slot held.
+    expect(controller.state.progress).toEqual(newValue.value);
+    expect(controller.state.base.activePromo).toBe('boardPoll');
+});
+
+it('fresh progress quota for another promo -> preserve the active promo', async () => {
+    const controller = new Controller({
+        ...testOptions,
+        plugins: [
+            new PromoTabSyncPlugin({
+                stateLSKey: 'someKey',
+                __UNSTABLE__syncState: true,
+            }),
+        ],
+        dateNow: () => DATE_NOW,
+    });
+
+    await controller.ensureInit();
+    await controller.requestStart('boardPoll');
+    expect(controller.state.base.activePromo).toBe('boardPoll');
+
+    const newValue = {
+        date: DATE_IN_FUTURE,
+        value: {
+            finishedPromos: [],
+            progressInfoByPromo: {
+                ganttPoll: {
+                    lastCallTime: DATE_IN_FUTURE,
+                },
+            },
+        },
+    };
+    window.localStorage.setItem('someKey', JSON.stringify(newValue));
+
+    controller.dateNow = () => DATE_IN_FUTURE;
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    await waitForNextTick();
+
+    expect(controller.state.base.activePromo).toBe('boardPoll');
+});
+
 it('old value int ls + tab focus -> dont apply change', async () => {
     const controller = new Controller({
         ...testOptions,

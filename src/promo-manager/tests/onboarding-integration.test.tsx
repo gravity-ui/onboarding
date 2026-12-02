@@ -4,6 +4,7 @@ import {testOptions} from './options';
 import {getAnchorElement, getOptionsWithPromo} from '../../tests/utils';
 import {waitForNextTick} from './utils';
 import {PromoPresetsPlugin} from '../../plugins/promo-presets';
+import {PromoTabSyncPlugin} from '../plugins/promo-tab-sync-plugin';
 import type {OnboardingIntegrationOptions, PromoOptions} from '../core/types';
 
 const getData = () => {
@@ -659,6 +660,70 @@ describe('preset mode', function () {
         expect(controller.state.base.activePromo).toBe('coolNewFeature');
     });
 
+    it('reinitialize() keeps an open hint visible and the promo active (anchor survives)', async function () {
+        const {onboardingController, options} = getPresetModeData();
+        const controller = new Controller(options);
+        await controller.ensureInit();
+
+        await controller.requestStart('coolNewFeature');
+        expect(controller.state.base.activePromo).toBe('coolNewFeature');
+
+        await onboardingController.stepElementReached({
+            stepSlug: 'showCoolFeature',
+            element: getAnchorElement(),
+        });
+        expect(onboardingController.hintStore.state.open).toBe(true);
+
+        controller.reinitialize();
+        await waitForNextTick();
+
+        expect(onboardingController.hintStore.state.open).toBe(true);
+        expect(controller.state.base.activePromo).toBe('coolNewFeature');
+    });
+
+    it('anchor disappeared -> hint closed, promo slot still held', async function () {
+        const {onboardingController, options} = getPresetModeData();
+        const controller = new Controller(options);
+        await controller.ensureInit();
+
+        await controller.requestStart('coolNewFeature');
+        expect(controller.state.base.activePromo).toBe('coolNewFeature');
+
+        await onboardingController.stepElementReached({
+            stepSlug: 'showCoolFeature',
+            element: getAnchorElement(),
+        });
+        expect(onboardingController.hintStore.state.open).toBe(true);
+
+        onboardingController.stepElementDisappeared('showCoolFeature');
+        await waitForNextTick();
+
+        expect(onboardingController.hintStore.state.open).toBe(false);
+        expect(controller.state.base.activePromo).toBe('coolNewFeature');
+    });
+
+    it('anchor disappeared + reinitialize() -> hint closed, slot still held (current behavior)', async function () {
+        const {onboardingController, options} = getPresetModeData();
+        const controller = new Controller(options);
+        await controller.ensureInit();
+
+        await controller.requestStart('coolNewFeature');
+        expect(controller.state.base.activePromo).toBe('coolNewFeature');
+
+        await onboardingController.stepElementReached({
+            stepSlug: 'showCoolFeature',
+            element: getAnchorElement(),
+        });
+        expect(onboardingController.hintStore.state.open).toBe(true);
+
+        onboardingController.stepElementDisappeared('showCoolFeature');
+        controller.reinitialize();
+        await waitForNextTick();
+
+        expect(onboardingController.hintStore.state.open).toBe(false);
+        expect(controller.state.base.activePromo).toBe('coolNewFeature');
+    });
+
     it('finishPreset releases the promo slot', async function () {
         const {onboardingController, options} = getPresetModeData();
         const controller = new Controller(options);
@@ -960,6 +1025,100 @@ describe('hint mode (default) regression', function () {
         await waitForNextTick();
 
         // Pause parity: the hint stays, the slot stays held.
+        expect(controller.state.base.activePromo).toBe('coolNewFeature');
+        expect(onboardingController.hintStore.state.open).toBe(true);
+    });
+
+    it('tab-sync takeover (fresh progress finishes the active promo) releases it and closes its hint (anchor connected)', async function () {
+        const {options, onboardingController} = getData();
+        const controller = new Controller({
+            ...options,
+            plugins: [
+                new PromoTabSyncPlugin({
+                    stateLSKey: 'tabSyncTest',
+                    __UNSTABLE__syncState: true,
+                }),
+            ],
+        });
+        await controller.ensureInit();
+
+        const anchor = getAnchorElement();
+        await onboardingController.stepElementReached({
+            stepSlug: 'showCoolFeature',
+            element: anchor,
+        });
+        // Drain any fire-and-forget stepElementReached continuations spawned
+        // by checkReachedHints during activatePromo before dispatching the
+        // visibilitychange event.
+        await waitForNextTick();
+        await waitForNextTick();
+        expect(controller.state.base.activePromo).toBe('coolNewFeature');
+        expect(onboardingController.hintStore.state.open).toBe(true);
+        expect(anchor.isConnected).toBe(true);
+
+        // Another tab finished this promo — fresh progress lands in LS,
+        // this tab becomes visible and pulls it.
+        window.localStorage.setItem(
+            'tabSyncTest',
+            JSON.stringify({
+                date: controller.dateNow() + 1,
+                value: {
+                    finishedPromos: ['coolNewFeature'],
+                    progressInfoByPromo: {},
+                },
+            }),
+        );
+        document.dispatchEvent(new Event('visibilitychange'));
+        await waitForNextTick();
+        await waitForNextTick();
+
+        // Released (the fresh progress invalidates it) and the hint is
+        // closed — and stays closed: no checkReachedHints re-entry, the
+        // close is at the hintStore level.
+        expect(controller.state.base.activePromo).toBe(null);
+        expect(onboardingController.hintStore.state.open).toBe(false);
+    });
+
+    it('tab-sync pull of unrelated fresh progress keeps the hint open and the slot held', async function () {
+        const {options, onboardingController} = getData();
+        const controller = new Controller({
+            ...options,
+            config: {
+                ...options.config,
+                init: {initType: 'event' as const, timeout: 3000, event: 'ready'},
+            },
+            plugins: [
+                new PromoTabSyncPlugin({
+                    stateLSKey: 'tabSyncTest',
+                    __UNSTABLE__syncState: true,
+                }),
+            ],
+        });
+        await controller.ensureInit();
+        await controller.sendEvent('ready');
+
+        await onboardingController.stepElementReached({
+            stepSlug: 'showCoolFeature',
+            element: getAnchorElement(),
+        });
+        expect(controller.state.base.activePromo).toBe('coolNewFeature');
+        expect(onboardingController.hintStore.state.open).toBe(true);
+
+        // Another tab finished a different promo — unrelated to this slot.
+        window.localStorage.setItem(
+            'tabSyncTest',
+            JSON.stringify({
+                date: controller.dateNow() + 1,
+                value: {
+                    finishedPromos: ['otherPromo'],
+                    progressInfoByPromo: {otherPromo: {lastCallTime: controller.dateNow() + 1}},
+                },
+            }),
+        );
+        document.dispatchEvent(new Event('visibilitychange'));
+        await waitForNextTick();
+
+        // Active promo is local runtime state: preserved, hint stays open.
         expect(controller.state.base.activePromo).toBe('coolNewFeature');
         expect(onboardingController.hintStore.state.open).toBe(true);
     });

@@ -207,7 +207,7 @@ export class Controller {
     };
 
     reinitialize = () => {
-        this.invalidateBaseState({keepActive: true});
+        this.invalidateBaseState();
 
         this.initGeneration++;
 
@@ -459,30 +459,24 @@ export class Controller {
         await Promise.all(requests);
     };
 
-    invalidateBaseState = (options?: {keepActive?: boolean}) => {
-        const keepActive = options?.keepActive ?? false;
+    invalidateBaseState = () => {
         const activePromo = this.state.base.activePromo;
         const previousPromos = [activePromo, ...this.state.base.activeQueue];
 
-        const promoToValidate = previousPromos.filter((slug): slug is string => {
-            if (!slug) {
-                return false;
-            }
-            if (keepActive && slug === activePromo) {
-                return false;
-            }
-            return this.isAbleToRun(slug);
-        });
+        const promoToValidate = previousPromos.filter(
+            (slug): slug is string =>
+                slug !== null && slug !== activePromo && this.isAbleToRun(slug),
+        );
 
         this.state.base = {activePromo: null, activeQueue: []};
 
-        if (keepActive && activePromo) {
+        if (activePromo) {
             this.stateActions.setActivePromo(activePromo);
         }
 
         promoToValidate.forEach((slug) => this.addPromoToActiveQueue(slug));
         previousPromos.forEach((slug) => {
-            if (slug && !(keepActive && slug === activePromo) && !this.isPending(slug)) {
+            if (slug && slug !== activePromo && !this.isPending(slug)) {
                 this.invalidateStartRequests(slug);
             }
         });
