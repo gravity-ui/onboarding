@@ -26,6 +26,7 @@ import * as defaultConditionHelpers from './condition/condition-helpers';
 
 import {EventEmitter} from '../../event-emitter';
 import {EventsMap as OnboardingEventsMap} from '../../types';
+import {Controller as OnboardingController} from '../../controller';
 
 type Listener = () => void;
 
@@ -74,9 +75,10 @@ export class Controller {
 
     private status: PromoManagerStatus;
     private initializationPromise?: Promise<void>;
+    private initializationResolve: (() => void) | undefined;
     private startRequestVersions = new Map<PromoSlug, number>();
-    private activationPaused = false;
-    private activationWaiters = new Set<() => void>();
+    private initEventResolve: (() => void) | undefined;
+    private initGeneration = 0;
 
     constructor(options: PromoOptions) {
         this.options = options;
@@ -122,8 +124,10 @@ export class Controller {
         this.conditions = getConditions(options.config.promoGroups);
         this.helpers = getHelpers(options.config.promoGroups);
 
+        this.createInitPromise();
+
+        // For timeout-based init the background cycle starts immediately.
         if (this.options.config.init.initType === 'timeout') {
-            this.initPromise = delay(this.options.config.init.timeout);
             this.ensureInit().catch((error) => {
                 this.logger.error(error);
             });
@@ -171,41 +175,59 @@ export class Controller {
         }
 
         if (!this.initializationPromise) {
-            this.initializationPromise = (async () => {
-                await this.initPromise;
-                this.status = 'initialized';
-                this.events.emit('init', {});
-                this.logger.debug('Initialized');
+            const generation = this.initGeneration;
+            let outerResolve!: () => void;
+            this.initializationPromise = new Promise<void>((resolve) => {
+                outerResolve = resolve;
+            });
+            this.initializationResolve = outerResolve;
 
-                await this.triggerNextPromo();
+            (async () => {
+                try {
+                    await this.initPromise;
+                    if (generation === this.initGeneration) {
+                        this.status = 'initialized';
+                        this.events.emit('init', {});
+                        this.logger.debug('Initialized');
+                        try {
+                            this.triggerNextPromo();
+                        } catch (triggerError) {
+                            this.logger.error(triggerError);
+                        }
+                    }
+                } finally {
+                    if (generation === this.initGeneration) {
+                        outerResolve();
+                    }
+                }
             })();
         }
 
         await this.initializationPromise;
     };
 
-    // Pausing only gates future activation; the active promo and its progress are preserved.
-    pauseActivation = () => {
-        this.activationPaused = true;
-    };
+    reinitialize = () => {
+        this.invalidateBaseState();
 
-    // Pause/resume is an idempotent switch, so callers should coordinate through one owner.
-    resumeActivation = () => {
-        if (!this.activationPaused) {
-            return;
-        }
+        this.initGeneration++;
 
-        this.activationPaused = false;
-        try {
-            this.triggerNextPromo();
-        } finally {
-            this.wakeActivationWaiters();
-        }
+        this.createInitPromise();
+        this.status = 'idle';
+
+        const prevResolve = this.initializationResolve;
+        this.initializationPromise = undefined;
+        this.initializationResolve = undefined;
+
+        this.ensureInit().catch((error) => {
+            this.logger.error(error);
+        });
+
+        prevResolve?.();
     };
 
     requestStart = async (slug: Nullable<PromoSlug>) => {
         this.logger.debug('Request start preset', slug);
-        if (!slug) {
+        if (!slug || this.isInactiveTemporaryPreset(slug)) {
             return false;
         }
 
@@ -232,10 +254,6 @@ export class Controller {
         this.addPromoToActiveQueue(slug);
 
         await this.ensureInit();
-
-        while (this.activationPaused && requestVersion === this.startRequestVersions.get(slug)) {
-            await new Promise<void>((resolve) => this.activationWaiters.add(resolve));
-        }
 
         if (requestVersion !== this.startRequestVersions.get(slug)) {
             return false;
@@ -388,6 +406,11 @@ export class Controller {
                 .resetPresetProgress([...this.promoPresets], {removeFromSuggested: true});
         }
 
+        this.state.base = {activePromo: null, activeQueue: []};
+        for (const slug of [...this.startRequestVersions.keys()]) {
+            this.invalidateStartRequests(slug);
+        }
+
         this.emitChange();
         this.saveProgress();
     }
@@ -409,6 +432,11 @@ export class Controller {
     };
 
     sendEvent = async (eventName: string) => {
+        const initOptions = this.options.config.init;
+        if (initOptions?.initType === 'event' && eventName === initOptions.event) {
+            this.initEventResolve?.();
+        }
+
         if (!this.triggersMap[eventName]) {
             return;
         }
@@ -435,24 +463,57 @@ export class Controller {
         await Promise.all(requests);
     };
 
-    protected invalidateBaseState = () => {
-        const previousPromos = [this.state.base.activePromo, ...this.state.base.activeQueue];
-        const promoToValidate = previousPromos.filter((slug): slug is string => {
-            if (!slug) {
-                return false;
-            }
-            return this.isAbleToRun(slug);
-        });
+    invalidateBaseState = () => {
+        const activePromo = this.state.base.activePromo;
+        const previousPromos = [activePromo, ...this.state.base.activeQueue];
+
+        const promoToValidate = previousPromos.filter(
+            (slug): slug is string =>
+                slug !== null &&
+                slug !== activePromo &&
+                !this.isInactiveTemporaryPreset(slug) &&
+                this.isAbleToRun(slug),
+        );
 
         this.state.base = {activePromo: null, activeQueue: []};
 
+        if (activePromo) {
+            this.stateActions.setActivePromo(activePromo);
+        }
+
         promoToValidate.forEach((slug) => this.addPromoToActiveQueue(slug));
         previousPromos.forEach((slug) => {
-            if (slug && !this.isPending(slug)) {
+            if (slug && slug !== activePromo && !this.isPending(slug)) {
                 this.invalidateStartRequests(slug);
             }
         });
+
         this.emitChange();
+    };
+
+    private createInitPromise = () => {
+        const initOptions = this.options.config.init ?? defaultInitOptions;
+
+        if (initOptions.initType === 'timeout') {
+            this.initPromise = delay(initOptions.timeout);
+        } else {
+            let eventFired = false;
+            const eventPromise = new Promise<void>((resolve) => {
+                this.initEventResolve = () => {
+                    eventFired = true;
+                    resolve();
+                };
+            });
+            const fallback = delay(initOptions.timeout).then(() => {
+                if (!eventFired) {
+                    this.logger.debug(
+                        `PromoManager: init() was not called within ${initOptions.timeout}ms — ` +
+                            'activating via timeout fallback.',
+                    );
+                }
+            });
+            this.initPromise = Promise.race([eventPromise, fallback]);
+        }
     };
 
     private checkPromoConditions = (slug: PromoSlug): boolean => {
@@ -520,15 +581,8 @@ export class Controller {
         }
     }
 
-    private wakeActivationWaiters = () => {
-        const waiters = [...this.activationWaiters];
-        this.activationWaiters.clear();
-        waiters.forEach((resolve) => resolve());
-    };
-
     private invalidateStartRequests = (slug: PromoSlug) => {
         this.startRequestVersions.set(slug, (this.startRequestVersions.get(slug) ?? 0) + 1);
-        this.wakeActivationWaiters();
     };
 
     private runWithProgress = (action: () => void) => {
@@ -559,84 +613,70 @@ export class Controller {
         }
     };
 
+    private getOnboardingGroupSlugs = (): string[] => {
+        const {groupSlug} = this.options.onboarding!;
+        return Array.isArray(groupSlug) ? groupSlug : [groupSlug];
+    };
+
     private initOnboardingIntegration = async () => {
         if (!this.options.onboarding) {
             return;
         }
 
-        const {getInstance, groupSlug} = this.options.onboarding;
+        const groupSlugs = this.getOnboardingGroupSlugs();
 
-        const promoGroupToIntegrate = this.options.config.promoGroups.find(
-            (group) => group.slug === groupSlug,
+        const promoGroupsToIntegrate = groupSlugs.map((slug) =>
+            this.options.config.promoGroups.find((g) => g.slug === slug),
         );
 
-        if (!promoGroupToIntegrate) {
-            this.logger.error(
-                `Promo gpoup for onboarding integration with slug"${promoGroupToIntegrate}" not found in promo manager config`,
-            );
-            return;
+        for (let i = 0; i < groupSlugs.length; i++) {
+            if (!promoGroupsToIntegrate[i]) {
+                this.logger.error(
+                    `Promo group for onboarding integration with slug "${groupSlugs[i]}" not found in promo manager config`,
+                );
+                return;
+            }
         }
 
-        const instance = getInstance();
+        const instance = this.options.onboarding.getInstance();
+
+        const presetMode = this.options.onboarding.mode === 'preset';
 
         for (const [presetKey, preset] of Object.entries(instance.options.config.presets)) {
-            const shouldInjectPreset =
+            const isPromoPreset =
                 preset?.type !== 'internal' && preset?.visibility === 'alwaysHidden';
 
-            if (shouldInjectPreset) {
-                this.promoPresets.add(presetKey);
-                const hasPromo = promoGroupToIntegrate.promos.some(
-                    (promo) => promo.slug === presetKey,
-                );
+            if (!isPromoPreset) {
+                continue;
+            }
 
-                if (!hasPromo) {
-                    promoGroupToIntegrate.promos.push({
-                        slug: presetKey,
-                        conditions: [],
-                    });
-                }
+            this.promoPresets.add(presetKey);
+
+            if (presetMode) {
+                continue;
+            }
+
+            const hasPromo = promoGroupsToIntegrate.some((group) =>
+                group?.promos.some((promo) => promo.slug === presetKey),
+            );
+
+            if (!hasPromo) {
+                promoGroupsToIntegrate[0]?.promos.push({
+                    slug: presetKey,
+                    conditions: [],
+                });
             }
         }
 
         this.conditions = getConditions(this.options.config.promoGroups);
         this.helpers = getHelpers(this.options.config.promoGroups);
 
-        instance.events.subscribe(
-            'beforeShowHint',
-            async ({stepData}: OnboardingEventsMap['beforeShowHint']) => {
-                if (!this.promoPresets.has(stepData.preset)) {
-                    return true;
-                }
-
-                if (
-                    instance.isTemporaryPreset(stepData.preset) &&
-                    !instance.state.base.activePresets.includes(stepData.preset)
-                ) {
-                    return false;
-                }
-
-                const requestVersion = this.startRequestVersions.get(stepData.preset);
-                const result = await this.requestStart(stepData.preset);
-                // An obsolete hint attempt must not skip a newer run of the same promo.
-                if (requestVersion !== this.startRequestVersions.get(stepData.preset)) {
-                    return false;
-                }
-
-                const currentElement = instance.reachedElements.get(stepData.stepSlug);
-                if (!result || !currentElement?.isConnected) {
-                    this.skipPromo(stepData.preset);
-                    return false;
-                }
-                return result;
-            },
-        );
-
         let finishedVisiblePromo: string | undefined;
 
         instance.events.subscribe(
             'finishPreset',
             ({preset}: OnboardingEventsMap['finishPreset']) => {
-                if (!this.promoPresets.has(preset)) return;
+                if (!this.promoPresets.has(preset) || !this.getGroupBySlug(preset)) return;
 
                 const {hint} = instance.hintStore.state;
 
@@ -664,16 +704,18 @@ export class Controller {
         instance.events.subscribe(
             'closeHint',
             ({hint, eventSource}: OnboardingEventsMap['closeHint']) => {
-                if (!this.promoPresets.has(hint.preset)) {
-                    return;
-                }
+                if (!this.promoPresets.has(hint.preset)) return;
 
                 if (finishedVisiblePromo === hint.preset) {
                     finishedVisiblePromo = undefined;
                     this.finishPromo(hint.preset);
-                } else if (
-                    !instance.isTemporaryPreset(hint.preset) ||
-                    (eventSource !== 'stepPassed' && eventSource !== 'interrupted')
+                    return;
+                }
+
+                if (
+                    !presetMode &&
+                    (!instance.isTemporaryPreset(hint.preset) ||
+                        (eventSource !== 'stepPassed' && eventSource !== 'interrupted'))
                 ) {
                     this.skipPromo(hint.preset);
                 }
@@ -687,7 +729,86 @@ export class Controller {
             },
         );
 
+        if (presetMode) {
+            this.applyPresetModeIntegration(instance);
+        }
+
+        instance.events.subscribe(
+            'beforeShowHint',
+            async ({stepData: {preset, stepSlug}}: OnboardingEventsMap['beforeShowHint']) => {
+                if (!this.promoPresets.has(preset) || (presetMode && this.isActive(preset)))
+                    return true;
+                if (
+                    (presetMode || instance.isTemporaryPreset(preset)) &&
+                    !instance.state.base.activePresets.includes(preset)
+                ) {
+                    return false;
+                }
+
+                const requestVersion = this.startRequestVersions.get(preset);
+                const result = await this.requestStart(preset);
+                // An obsolete hint attempt must not skip a newer run of the same promo.
+                if (requestVersion !== this.startRequestVersions.get(preset)) {
+                    return false;
+                }
+
+                const currentElement = instance.reachedElements.get(stepSlug);
+                if (!result || !currentElement?.isConnected) {
+                    this.skipPromo(preset);
+                    return false;
+                }
+                return true;
+            },
+        );
+
         this.logger.debug('Onboarding integration applied');
+    };
+
+    private applyPresetModeIntegration = (instance: OnboardingController<any, any, any>) => {
+        instance.events.subscribe(
+            'beforeSuggestPreset',
+            async ({preset}: OnboardingEventsMap['beforeSuggestPreset']) => {
+                if (!this.promoPresets.has(preset)) {
+                    return true;
+                }
+                const started = await this.requestStart(preset);
+                if (!started) {
+                    this.skipPromo(preset);
+                }
+                return started;
+            },
+        );
+
+        instance.events.subscribe(
+            'suggestPresetCancelled',
+            async ({preset}: OnboardingEventsMap['suggestPresetCancelled']) => {
+                if (!this.promoPresets.has(preset)) {
+                    return;
+                }
+                const holdsSlot = this.isActive(preset) || this.isPending(preset);
+                const config = instance.options.config.presets[preset];
+                const activePresets = instance.state.base.activePresets;
+                const presetSlugs = config?.type === 'combined' ? config.internalPresets : [preset];
+                const ranInOnboarding = presetSlugs.some((slug) => activePresets.includes(slug));
+
+                if (holdsSlot && !ranInOnboarding) {
+                    this.skipPromo(preset);
+                }
+            },
+        );
+
+        instance.events.subscribe(
+            'runPreset',
+            async ({preset}: OnboardingEventsMap['runPreset']) => {
+                if (!this.promoPresets.has(preset)) {
+                    return;
+                }
+                // Fire-and-forget: result doesn't affect the run.
+                this.requestStart(preset).catch((error) => {
+                    this.logger.debug('requestStart error on runPreset', error);
+                });
+            },
+        );
     };
 
     private checkConstraints(slug: PromoSlug, group: PromoGroupSlug) {
@@ -723,6 +844,14 @@ export class Controller {
         return status === 'canRun' || status === 'canReRun' || status === 'pending';
     };
 
+    private isInactiveTemporaryPreset(slug: PromoSlug) {
+        const onboarding = this.options.onboarding?.getInstance();
+        return Boolean(
+            onboarding?.isTemporaryPreset(slug) &&
+            !onboarding.state.base.activePresets.includes(slug),
+        );
+    }
+
     private isActive = (slug: PromoSlug) => {
         return this.state.base.activePromo === slug;
     };
@@ -748,18 +877,15 @@ export class Controller {
     };
 
     private isPromoRepeatable = (slug: PromoSlug) => {
-        const isPromoRepeatable = this.helpers.promoBySlug[slug]?.repeatable ?? false;
-
         const groupSlug = this.getGroupBySlug(slug);
         const group = this.options.config.promoGroups.find(
             (currentGroup) => currentGroup.slug === groupSlug,
         );
-        const isGroupRepeatable = Boolean(group?.repeatable);
 
-        return (
-            isPromoRepeatable ||
-            isGroupRepeatable ||
-            Boolean(this.options.onboarding?.getInstance().isTemporaryPreset(slug))
+        return Boolean(
+            this.helpers.promoBySlug[slug]?.repeatable ||
+            group?.repeatable ||
+            this.options.onboarding?.getInstance().isTemporaryPreset(slug),
         );
     };
 
@@ -770,15 +896,18 @@ export class Controller {
 
         const groupSlug = this.getGroupBySlug(slug);
 
-        if (groupSlug === this.options.onboarding?.groupSlug) {
-            this.options.onboarding.getInstance().checkReachedHints();
+        if (groupSlug && this.options.onboarding) {
+            const onboardingGroupSlugs = this.getOnboardingGroupSlugs();
+            if (onboardingGroupSlugs.includes(groupSlug)) {
+                this.options.onboarding.getInstance().checkReachedHints();
+            }
         }
 
         this.emitChange();
     };
 
     private triggerNextPromo = () => {
-        if (this.activationPaused || this.status !== 'initialized') {
+        if (this.status !== 'initialized') {
             return;
         }
 
@@ -786,8 +915,8 @@ export class Controller {
             return;
         }
 
-        const nextPromoSlug = this.state.base.activeQueue.find((slug) =>
-            this.checkPromoConditions(slug),
+        const nextPromoSlug = this.state.base.activeQueue.find(
+            (slug) => !this.isInactiveTemporaryPreset(slug) && this.checkPromoConditions(slug),
         );
 
         if (!nextPromoSlug) {

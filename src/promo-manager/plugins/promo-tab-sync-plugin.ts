@@ -64,10 +64,28 @@ export class PromoTabSyncPlugin implements PromoManagerPlugin {
                         const isFreshData = lsValue.date > this.storeChangedTime;
 
                         if (isFreshData) {
+                            const activePromo = promoManager.state.base.activePromo;
+
                             // eslint-disable-next-line no-param-reassign
                             promoManager.state.progress = lsValue.value;
                             promoManager['emitChange']();
                             promoManager['invalidateBaseState']();
+
+                            const freshFinished = lsValue.value.finishedPromos ?? [];
+                            const freshProgressInfo = lsValue.value.progressInfoByPromo ?? {};
+                            const onboarding = promoManager.options.onboarding?.getInstance();
+                            const invalidated =
+                                activePromo &&
+                                !onboarding?.isTemporaryPreset(activePromo) &&
+                                (freshFinished.includes(activePromo) ||
+                                    Boolean(freshProgressInfo[activePromo]));
+                            if (invalidated) {
+                                promoManager.skipPromo(activePromo);
+
+                                if (onboarding?.hintStore.state.hint?.preset === activePromo) {
+                                    onboarding.hintStore.closeHint('externalEvent');
+                                }
+                            }
 
                             this.storeChangedTime = lsValue.date;
                         }

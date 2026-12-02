@@ -554,12 +554,13 @@ export class Controller<HintParams, Presets extends string, Steps extends string
 
         const allowRun = await this.events.emit('beforeSuggestPreset', {preset});
 
-        if (!allowRun) {
-            this.logger.debug('Preset suggestion cancelled', preset);
-            return false;
+        if (allowRun && (await this.runPreset(preset))) {
+            return true;
         }
 
-        return this.runPreset(preset);
+        this.logger.debug('Preset suggestion cancelled', preset);
+        await this.events.emit('suggestPresetCancelled', {preset});
+        return false;
     };
 
     runPreset = async (presetToRunSlug: string) => {

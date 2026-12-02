@@ -192,6 +192,7 @@ export type EventsMap<
     finishPreset: {preset: Presets};
     cancelPreset: {preset: Presets};
     beforeSuggestPreset: {preset: string};
+    suggestPresetCancelled: {preset: string};
     resetPresetProgress: {presets: Array<string>};
     stepElementReached: {stepData: ReachElementParams<Presets, Steps>};
     beforeShowHint: {stepData: ReachElementParams<Presets, Steps>};

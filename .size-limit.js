@@ -5,6 +5,6 @@ module.exports = [
     },
     {
         path: 'src/promo-manager.ts',
-        limit: '9 kB',
+        limit: '9.25 kB',
     },
 ];
