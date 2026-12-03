@@ -899,18 +899,7 @@ export class Controller {
         if (groupSlug && this.options.onboarding) {
             const onboardingGroupSlugs = this.getOnboardingGroupSlugs();
             if (onboardingGroupSlugs.includes(groupSlug)) {
-                const instance = this.options.onboarding.getInstance();
-                const preset = instance.options.config.presets[slug];
-                if (preset?.type === 'lazy') {
-                    instance
-                        .loadPreset(slug)
-                        .catch(() => {})
-                        .then(() => {
-                            instance.checkReachedHints();
-                        });
-                } else {
-                    instance.checkReachedHints();
-                }
+                this.options.onboarding.getInstance().checkReachedHints();
             }
         }
 

@@ -208,11 +208,19 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             return;
         }
 
-        if (this.options.config.presets[preset]?.type === 'lazy') {
-            await this.loadPreset(preset).catch(() => {});
+        await this.ensureRunning();
+        this.progressLoadedGuard();
+
+        const passedSteps = this.state.progress.presetPassedSteps[preset] ?? [];
+        if (passedSteps.includes(stepSlug)) {
+            this.logger.debug('Step already passed', preset, stepSlug);
+            return;
         }
 
-        await this.ensureRunning();
+        if (this.isLazyStub(preset) && !(await this.ensurePresetLoaded(preset))) {
+            this.logger.debug('Skip step pass — lazy preset failed to load', preset, stepSlug);
+            return;
+        }
 
         const temporary = this.isTemporaryPreset(preset);
         if (temporary && !this.state.base.activePresets.includes(preset)) {
@@ -254,8 +262,6 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         if (state === 'visible' || state === 'collapsed') {
             // eslint-disable-next-line no-void
             void this.ensurePresetsLoaded();
-            // eslint-disable-next-line no-void
-            void this.loadActiveLazyPresets();
         }
 
         this.state.base.wizardState = state;
@@ -338,29 +344,27 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             return;
         }
 
-        const step = this.getStepBySlugAndPreset(stepSlug, preset);
-
-        if (!step) {
-            this.logger.debug('Unknown step', preset, stepSlug);
-            if (this.options.config.presets[preset as Presets]?.type === 'lazy') {
-                // eslint-disable-next-line no-void
-                void this.loadPreset(preset)
-                    .then(() => {
-                        this.checkReachedHints();
-                    })
-                    .catch(() => {});
-            }
-            return;
-        }
-
         if (!stepData.element.isConnected) {
             this.logger.debug('Element disappeared', stepData.element, stepSlug);
             return;
         }
 
+        const isLazyStub = this.isLazyStub(preset);
+
         const allowRun = await this.events.emit('beforeShowHint', {stepData});
         if (!allowRun) {
             this.logger.debug('Show hint has been canceled by beforeShowHint event', stepData);
+            return;
+        }
+
+        if (isLazyStub && !(await this.ensurePresetLoaded(preset))) {
+            return;
+        }
+
+        const step = this.getStepBySlugAndPreset(stepSlug, preset);
+
+        if (!step) {
+            this.logger.debug('Unknown step', preset, stepSlug);
             return;
         }
 
@@ -479,8 +483,6 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         if (this.status !== 'disabled') {
             // eslint-disable-next-line no-void
             void this.ensurePresetsLoaded();
-            // eslint-disable-next-line no-void
-            void this.loadActiveLazyPresets();
         }
         const allUserPresetSlugs = [
             ...new Set([
@@ -586,12 +588,9 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         }
 
         await this.ensurePresetsLoaded();
-        // loadPreset rejects when the loader throws; catch it here so runPreset
-        // returns false instead of propagating the exception to the caller.
-        const loadedOk = await this.loadPreset(presetToRunSlug)
-            .then(() => true)
-            .catch(() => false);
-        if (!loadedOk) {
+        // A rejected loader means there is no body — runPreset returns false
+        // instead of propagating the exception to the caller.
+        if (this.isLazyStub(presetToRunSlug) && !(await this.ensurePresetLoaded(presetToRunSlug))) {
             return false;
         }
 
@@ -600,15 +599,11 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         }
 
         const presetToRun = this.options.config.presets[presetToRunSlug];
-
-        if (presetToRun.type === 'lazy') {
-            this.logger.error('Lazy preset is not loaded', presetToRunSlug);
+        const presetSlug = await this.pickAndLoadPresetSlug(presetToRunSlug);
+        if (!presetSlug) {
             return false;
         }
 
-        const presetSlug = (
-            presetToRun.type === 'combined' ? await presetToRun.pickPreset() : presetToRunSlug
-        ) as Presets;
         if (this.isTemporaryPreset(presetSlug)) {
             if (presetToRun.type === 'combined') return false;
 
@@ -692,6 +687,10 @@ export class Controller<HintParams, Presets extends string, Steps extends string
 
         if (temporary && !active) {
             return false;
+        }
+
+        if (this.isLazyStub(presetSlug)) {
+            await this.ensurePresetLoaded(presetSlug);
         }
 
         this.logger.debug('Preset finished', presetToFinish);
@@ -850,10 +849,6 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         }
     }
 
-    loadPresets(): Promise<void> {
-        return this.ensurePresetsLoaded();
-    }
-
     loadPreset(slug: string): Promise<void> {
         if (this.status === 'disabled') {
             return Promise.resolve();
@@ -881,11 +876,26 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             })
             .then((loadedPreset) => {
                 // Replace the lazy stub with the fully resolved preset.
+                const resolved = this.resolveOnePreset(slug, loadedPreset);
+
+                if (resolved.type !== 'combined' && resolved.type !== 'lazy') {
+                    const bodySteps = resolved.steps.map((bodyStep) => bodyStep.slug);
+
+                    if (preset.steps.join() !== bodySteps.join()) {
+                        this.logger.error(
+                            'Loaded preset steps do not match lazy stub steps',
+                            slug,
+                            preset.steps,
+                            bodySteps,
+                        );
+                    }
+                }
+
                 const presets = this.options.config.presets as Record<
                     string,
                     Preset<HintParams, Steps>
                 >;
-                presets[slug] = this.resolveOnePreset(slug, loadedPreset);
+                presets[slug] = resolved;
                 this.emitStateChange();
             });
 
@@ -903,6 +913,43 @@ export class Controller<HintParams, Presets extends string, Steps extends string
                 ? this.options.config.presets[slug].hooks
                 : undefined)
             .filter((hooks) => hooks !== undefined);
+    }
+    private isLazyStub(slug: string): boolean {
+        return this.options.config.presets[slug as Presets]?.type === 'lazy';
+    }
+
+    private async pickAndLoadPresetSlug(presetToRunSlug: Presets): Promise<Presets | false> {
+        const presetToRun = this.options.config.presets[presetToRunSlug];
+
+        if (presetToRun.type === 'lazy') {
+            this.logger.error('Lazy preset is not loaded', presetToRunSlug);
+            return false;
+        }
+
+        const presetSlug = (
+            presetToRun.type === 'combined' ? await presetToRun.pickPreset() : presetToRunSlug
+        ) as Presets;
+
+        if (this.isLazyStub(presetSlug) && !(await this.ensurePresetLoaded(presetSlug))) {
+            return false;
+        }
+
+        return presetSlug;
+    }
+
+    private async ensurePresetLoaded(slug: string): Promise<boolean> {
+        const preset = this.options.config.presets[slug as Presets];
+
+        if (!preset || preset.type !== 'lazy') {
+            return true;
+        }
+
+        try {
+            await this.loadPreset(slug);
+            return true;
+        } catch {
+            return false;
+        }
     }
 
     private resolveOnePreset = (
@@ -1240,14 +1287,6 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         this.emitStateChange();
 
         await this.saveBaseState();
-    }
-
-    private loadActiveLazyPresets(): Promise<void> {
-        const promises = this.state.base.activePresets
-            .filter((slug) => this.options.config.presets[slug as Presets]?.type === 'lazy')
-            .map((slug) => this.loadPreset(slug).catch(() => {}));
-
-        return Promise.all(promises).then(() => {});
     }
 
     private presetExistsGuard(preset: string): preset is Presets {

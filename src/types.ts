@@ -269,8 +269,18 @@ type ExtractStepsFromPresetValue<U> =
         : U extends LazyPreset<any, infer Steps>
           ? Steps
           : never;
+// Unwraps the body type returned by a lazy loader. PresetField allows the
+// function form, so resolve it recursively before reading the steps.
+type ExtractHintParamsFromLoadedBody<Body> = Body extends (presetFunctions: any) => infer Loaded
+    ? ExtractHintParamsFromLoadedBody<Loaded>
+    : InferHintParamsFromPreset<Body>;
+
 type ExtractHintParamsFromPresetValue<U> =
-    U extends ContentfulPresets<infer HintParams, any> ? HintParams : never;
+    U extends ContentfulPresets<infer HintParams, any>
+        ? HintParams
+        : U extends {load: () => Promise<infer Body>}
+          ? ExtractHintParamsFromLoadedBody<Body>
+          : never;
 
 export type InferStepsFromOptions<T> = ExtractStepsFromPresetValue<PresetValuesOf<T>>;
 

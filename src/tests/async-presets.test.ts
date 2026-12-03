@@ -687,16 +687,9 @@ describe('lazy presets — stepElementReached triggers load (W1 fix)', () => {
         const el = document.createElement('div');
         document.body.appendChild(el);
 
-        // Call stepElementReached — it records the element and kicks off a
-        // fire-and-forget load with a microtask re-check of reached hints.
+        // The whole chain — beforeShowHint approval, body load and the hint
+        // show — completes within the awaited reach call.
         await controller.stepElementReached({stepSlug: 'lazyAStep1' as any, element: el});
-
-        // Immediately after the awaited call the hint must NOT be open yet —
-        // the load chain's continuation microtasks have not all drained.
-        expect(controller.hintStore.state.open).toBe(false);
-
-        // Let the load chain settle — now the re-check should have run.
-        await flushPromises();
 
         expect(controller.hintStore.state.open).toBe(true);
         expect(controller.hintStore.state.hint?.step.slug).toBe('lazyAStep1');
@@ -724,8 +717,8 @@ describe('lazy presets — stepElementReached triggers load (W1 fix)', () => {
     });
 });
 
-describe('lazy presets — wizard loading (W1 / wizard fix)', () => {
-    it('setWizardState(visible) kicks off load for active lazy presets', async () => {
+describe('lazy presets — no prefetch on wizard open', () => {
+    it('setWizardState(visible) does NOT load active lazy preset bodies', async () => {
         const {options, loader} = getLazyOptions();
         const controller = new Controller({
             ...options,
@@ -737,10 +730,12 @@ describe('lazy presets — wizard loading (W1 / wizard fix)', () => {
         await controller.setWizardState('visible');
         await flushPromises();
 
-        expect(loader).toHaveBeenCalledTimes(1);
+        // Lazy bodies load on reach, behind the beforeShowHint gate —
+        // opening the wizard must not download them.
+        expect(loader).not.toHaveBeenCalled();
     });
 
-    it('userPresets getter kicks off load for active lazy presets', async () => {
+    it('userPresets getter does NOT load active lazy preset bodies', async () => {
         const {options, loader} = getLazyOptions();
         const controller = new Controller(options as any);
 
@@ -750,6 +745,241 @@ describe('lazy presets — wizard loading (W1 / wizard fix)', () => {
         controller.userPresets;
         await flushPromises();
 
+        expect(loader).not.toHaveBeenCalled();
+    });
+});
+
+describe('lazy presets — passStep skips loading for passed steps', () => {
+    it('does not invoke the loader for a step that is already passed', async () => {
+        const {options, loader} = getLazyOptions();
+        const controller = new Controller({
+            ...options,
+            progressState: {
+                presetPassedSteps: {lazyA: ['lazyAStep1']},
+                finishedPresets: ['lazyA'],
+            },
+        } as any);
+
+        await controller.passStep('lazyAStep1' as any);
+
+        expect(loader).not.toHaveBeenCalled();
+    });
+});
+
+describe('lazy presets — passStep with a failing loader', () => {
+    it('does not record the step, fire hooks or events when the loader rejects', async () => {
+        const {options, loader} = getLazyOptions(() => Promise.reject(new Error('offline')));
+        const stepPassListener = vi.fn();
+        const controller = new Controller(options as any);
+        controller.events.subscribe('stepPass', stepPassListener);
+
+        await controller.passStep('lazyAStep1' as any);
+
         expect(loader).toHaveBeenCalledTimes(1);
+        expect(controller.state.progress?.presetPassedSteps.lazyA).toBeUndefined();
+        expect(stepPassListener).not.toHaveBeenCalled();
+        expect(controller.state.progress?.finishedPresets).not.toContain('lazyA');
+    });
+
+    it('retries the loader on the next passStep call — the rejection is not cached', async () => {
+        let calls = 0;
+        const {options} = getLazyOptions(() => {
+            calls++;
+            if (calls === 1) {
+                return Promise.reject(new Error('transient'));
+            }
+            return Promise.resolve({
+                name: 'Lazy A',
+                steps: [{slug: 'lazyAStep1', name: '', description: ''}],
+            });
+        });
+        const controller = new Controller(options as any);
+
+        await controller.passStep('lazyAStep1' as any);
+        await controller.passStep('lazyAStep1' as any);
+
+        expect(calls).toBe(2);
+        expect(controller.state.progress?.presetPassedSteps.lazyA).toEqual(['lazyAStep1']);
+    });
+});
+
+describe('lazy presets — body loads only after beforeShowHint approval', () => {
+    it('rejected beforeShowHint does not download the body', async () => {
+        const {options, loader} = getLazyOptions();
+        const controller = new Controller(options as any);
+        controller.events.subscribe('beforeShowHint', () => false);
+
+        const el = document.createElement('div');
+        document.body.appendChild(el);
+
+        await controller.stepElementReached({stepSlug: 'lazyAStep1' as any, element: el});
+
+        expect(loader).not.toHaveBeenCalled();
+        expect(controller.hintStore.state.open).toBe(false);
+
+        document.body.removeChild(el);
+    });
+
+    it('approved beforeShowHint downloads the body and shows the hint in the same reach', async () => {
+        const {options, loader} = getLazyOptions();
+        const controller = new Controller(options as any);
+        controller.events.subscribe('beforeShowHint', () => true);
+
+        const el = document.createElement('div');
+        document.body.appendChild(el);
+
+        await controller.stepElementReached({stepSlug: 'lazyAStep1' as any, element: el});
+
+        expect(loader).toHaveBeenCalledTimes(1);
+        expect(controller.hintStore.state.open).toBe(true);
+
+        document.body.removeChild(el);
+    });
+});
+
+describe('lazy presets — alwaysHidden stubs load only through the reach gate', () => {
+    const getAlwaysHiddenLazyOptions = () => {
+        const {options, loader} = getLazyOptions();
+        const presets = {
+            ...(options.config as any).presets,
+            lazyA: {...(options.config as any).presets.lazyA, visibility: 'alwaysHidden'},
+        };
+        return {
+            options: {...options, config: {...options.config, presets}},
+            loader,
+        };
+    };
+
+    it('loads the body when its step is reached and beforeShowHint approves', async () => {
+        const {options, loader} = getAlwaysHiddenLazyOptions();
+        const controller = new Controller(options as any);
+
+        expect(loader).not.toHaveBeenCalled();
+
+        const el = document.createElement('div');
+        document.body.appendChild(el);
+        controller.events.subscribe('beforeShowHint', () => true);
+
+        await controller.stepElementReached({stepSlug: 'lazyAStep1' as any, element: el});
+
+        expect(loader).toHaveBeenCalledTimes(1);
+        expect(controller.hintStore.state.open).toBe(true);
+
+        document.body.removeChild(el);
+    });
+
+    it('does not load the body when beforeShowHint rejects', async () => {
+        const {options, loader} = getAlwaysHiddenLazyOptions();
+        const controller = new Controller(options as any);
+
+        const el = document.createElement('div');
+        document.body.appendChild(el);
+        controller.events.subscribe('beforeShowHint', () => false);
+
+        await controller.stepElementReached({stepSlug: 'lazyAStep1' as any, element: el});
+
+        expect(loader).not.toHaveBeenCalled();
+        expect(controller.hintStore.state.open).toBe(false);
+
+        document.body.removeChild(el);
+    });
+});
+
+describe('lazy presets — finishPreset loads the body', () => {
+    it('loads the body so onEnd fires from the loaded preset', async () => {
+        const onEnd = vi.fn();
+        const {options, loader} = getLazyOptions(() =>
+            Promise.resolve({
+                name: 'Lazy A',
+                steps: [{slug: 'lazyAStep1', name: '', description: ''}],
+                hooks: {onEnd},
+            }),
+        );
+        const controller = new Controller(options as any);
+
+        await controller.finishPreset('lazyA');
+
+        expect(loader).toHaveBeenCalledTimes(1);
+        expect(onEnd).toHaveBeenCalledTimes(1);
+        expect(controller.state.progress?.finishedPresets).toContain('lazyA');
+    });
+
+    it('still records progress when the loader fails', async () => {
+        const {options} = getLazyOptions(() => Promise.reject(new Error('offline')));
+        const controller = new Controller(options as any);
+
+        const ok = await controller.finishPreset('lazyA');
+
+        expect(ok).toBe(true);
+        expect(controller.state.progress?.finishedPresets).toContain('lazyA');
+    });
+});
+
+describe('lazy presets — combined presets with a lazy internal', () => {
+    it('runPreset loads the internal returned by pickPreset and fires its hooks', async () => {
+        const onBeforeStart = vi.fn();
+        const onStart = vi.fn();
+        const base = getOptions();
+        const controller = new Controller({
+            ...base,
+            config: {
+                ...base.config,
+                presets: {
+                    ...(base.config as any).presets,
+                    lazyInner: {
+                        type: 'lazy' as const,
+                        name: 'Lazy inner',
+                        steps: ['innerStep'],
+                        load: () =>
+                            Promise.resolve({
+                                type: 'internal' as const,
+                                steps: [{slug: 'innerStep', name: '', description: ''}],
+                                hooks: {onBeforeStart, onStart},
+                            }),
+                    },
+                    combo: {
+                        name: 'Combo',
+                        type: 'combined' as const,
+                        internalPresets: ['lazyInner'],
+                        pickPreset: () => 'lazyInner',
+                    },
+                },
+            },
+        } as any);
+
+        const ok = await controller.runPreset('combo');
+
+        expect(ok).toBe(true);
+        expect(onBeforeStart).toHaveBeenCalledTimes(1);
+        expect(onStart).toHaveBeenCalledTimes(1);
+        expect(controller.state.base.activePresets).toContain('lazyInner');
+    });
+});
+
+describe('lazy presets — stub/body step mismatch', () => {
+    it('logs an error when the body steps diverge from the stub steps', async () => {
+        const errorLog = vi.fn();
+        const {options} = getLazyOptions(() =>
+            Promise.resolve({
+                name: 'Lazy A',
+                steps: [{slug: 'differentStep', name: '', description: ''}],
+            }),
+        );
+        const controller = new Controller({
+            ...options,
+            logger: {
+                level: 'error' as const,
+                logger: {debug: () => {}, error: errorLog},
+            },
+        } as any);
+
+        await controller.passStep('lazyAStep1' as any);
+
+        expect(errorLog).toHaveBeenCalledWith(
+            expect.stringContaining('do not match lazy stub steps'),
+            'lazyA',
+            ['lazyAStep1'],
+            ['differentStep'],
+        );
     });
 });

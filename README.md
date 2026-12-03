@@ -391,6 +391,39 @@ Semantics:
 - If an async key collides with a sync key, the sync preset wins and an error is logged.
 - Consumers that destructure `controller.options.config.presets` at module level see only the sync subset until the loader resolves. Read through controller methods or the `userPresets` getter (which re-emits `stateChange` on resolve) instead.
 
+### Lazy presets
+
+When only individual presets are heavy (e.g. one promo scenario pulling in lots of i18n), declare them with `type: 'lazy'` and a per-preset `load()` instead of moving the whole map into `asyncPresets`:
+
+```typescript jsx
+// lib.ts
+import {createLazyPreset, createOnboarding, createPreset} from '@gravity-ui/onboarding';
+
+createOnboarding({
+  config: {
+    presets: {
+      quickTour: createPreset({ /* ... */ }),
+      heavyPromo: createLazyPreset({
+        name: 'Heavy promo',
+        visibility: 'alwaysHidden',
+        steps: ['promoStep'],
+        load: () => import('./heavy-promo').then((m) => m.default),
+      }),
+    },
+  },
+  // ...rest unchanged
+});
+```
+
+Semantics:
+
+- The stub declares the step slugs statically, so `useOnboardingStep('promoStep')` stays type-safe and step routing works before the body arrives. Hint params are inferred from the loaded body's steps.
+- The body loads only when it is actually needed: on the first `passStep` of a not-yet-passed step, when `runPreset`/`finishPreset` need the preset hooks, or when a step is reached — the latter only after `beforeShowHint` subscribers (e.g. promo-manager) approve showing the hint. A rejected promo never downloads the chunk.
+- There is no prefetch: opening the wizard (`setWizardState`) or reading `userPresets` never downloads lazy bodies — every lazy load, including `alwaysHidden` promo presets, goes through the gated reach path.
+- If a step of a lazy preset is already passed, no download happens — users who finished onboarding long ago still perform the actions, and their progress is already saved.
+- If the loaded body's step slugs diverge from the stub's declared steps, an error is logged — routing follows the stub before the load and the body after it.
+- **Failure semantics differ from `asyncPresets**: a failed lazy loader is retried on the next triggering call** — the rejection is not cached, so a transient offline period or a stale chunk URL after a deploy recovers without recreating the controller. Each failure logs an error.
+
 ## Events
 
 You can use event system. Available events: `showHint`, `stepPass`, `addPreset`, `beforeRunPreset`, `runPreset`, `finishPreset`, `cancelPreset`, `beforeSuggestPreset`, `stepElementReached`, `beforeShowHint`, `stateChange`, `hintDataChanged`, `closeHint`, `init`, `wizardStateChange`
