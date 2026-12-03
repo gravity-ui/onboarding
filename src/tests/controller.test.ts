@@ -1015,18 +1015,44 @@ describe('custom default state', () => {
         expect(controller.state.base.wizardState).toBe('collapsed');
     });
 
-    it('resetToDefaultState() -> apply custom default', async () => {
+    it('applies custom defaults on reset without activating temporary presets', async () => {
         const options = getOptions();
+        options.dateNow = () => NOW_DATE;
+        const presets = ['createProject', 'temporaryPreset'];
         options.customDefaultState = {
             wizardState: 'visible',
             enabled: true,
+            availablePresets: presets,
+            activePresets: presets,
+            suggestedPresets: presets,
         };
 
-        const controller = new Controller(options);
+        const controller = new Controller({
+            ...options,
+            config: {
+                presets: {
+                    ...options.config.presets,
+                    temporaryPreset: {
+                        name: 'Temporary preset',
+                        persistence: 'temporary',
+                        steps: [{slug: 'temporaryStep', name: '', description: ''}],
+                    },
+                },
+                asyncPresets: async () => ({}),
+            },
+        });
         await controller.resetToDefaultState();
+        expect(controller.state.base.activePresets).toEqual(['createProject']);
+        await controller.stepElementReached({
+            stepSlug: 'temporaryStep',
+            element: getAnchorElement(),
+        });
 
         expect(controller.state.base.wizardState).toBe('visible');
         expect(controller.state.base.enabled).toBe(true);
+        expect(controller.state.base.availablePresets).toEqual(['createProject']);
+        expect(controller.state.base.suggestedPresets).toEqual(['createProject']);
+        expect(options.showHint).not.toHaveBeenCalled();
     });
 });
 

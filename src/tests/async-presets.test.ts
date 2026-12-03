@@ -1,5 +1,5 @@
 import {Controller} from '../controller';
-import {getOptions, getOptionsWithCombined} from './utils';
+import {getAnchorElement, getOptions, getOptionsWithCombined} from './utils';
 import type {InitOptions} from '../types';
 
 const flushPromises = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -361,6 +361,43 @@ describe('async presets — combined presets', () => {
 });
 
 describe('async presets — reach before load', () => {
+    it('keeps a running temporary guide when loading another temporary preset with saved state', async () => {
+        const base = getOptions(
+            {availablePresets: ['asyncA'], activePresets: ['asyncA'], suggestedPresets: ['asyncA']},
+            {presetPassedSteps: {asyncA: ['asyncAStep1']}, finishedPresets: ['asyncA']},
+        );
+        const controller = new Controller<object, string, string>({
+            ...base,
+            dateNow: () => new Date(Date.UTC(2025, 0, 1)),
+            config: {
+                presets: {
+                    createProject: {...base.config.presets.createProject, persistence: 'temporary'},
+                },
+            },
+        });
+        await controller.runPreset('createProject');
+        await controller.passStep('openBoard');
+        const element = getAnchorElement();
+        await controller.stepElementReached({stepSlug: 'createSprint', element});
+
+        controller.options.config.asyncPresets = async () => ({
+            asyncA: {...asyncPresetsMap().asyncA, persistence: 'temporary'},
+        });
+        await controller.stepElementReached({stepSlug: 'asyncAStep1', element});
+
+        expect(controller.state.base).toMatchObject({
+            availablePresets: ['createProject'],
+            activePresets: ['createProject'],
+            suggestedPresets: ['createProject'],
+        });
+        expect(controller.state.progress).toEqual({
+            presetPassedSteps: {createProject: ['openBoard']},
+            finishedPresets: ['asyncA'],
+        });
+        expect(controller.hintStore.state.hint?.step.slug).toBe('createSprint');
+        element.remove();
+    });
+
     it('stepElementReached during pending load resolves and shows hint', async () => {
         const base = getOptions();
         let resolveLoader!: (v: Record<string, any>) => void;

@@ -775,7 +775,7 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         }
 
         this.state = {
-            base: this.fulfillUserBaseState({}),
+            base: this.getPersistedBase(this.fulfillUserBaseState({})),
             progress: getDefaultProgressState(),
         };
 
@@ -840,6 +840,7 @@ export class Controller<HintParams, Presets extends string, Steps extends string
 
     private mergeLoadedPresets = (loaded: Record<string, PresetField<HintParams, Steps>>) => {
         const presets = this.options.config.presets as Record<string, Preset<HintParams, Steps>>;
+        const newTemporaryPresets = new Set<string>();
         for (const [presetKey, preset] of Object.entries(loaded)) {
             if (presets[presetKey]) {
                 this.logger.error(
@@ -848,7 +849,19 @@ export class Controller<HintParams, Presets extends string, Steps extends string
                 );
                 continue;
             }
-            presets[presetKey] = this.resolveOnePreset(presetKey, preset);
+            const resolved = this.resolveOnePreset(presetKey, preset);
+            presets[presetKey] = resolved;
+            if (hasTemporaryPersistence(resolved)) {
+                newTemporaryPresets.add(presetKey);
+                delete this.state.progress?.presetPassedSteps[presetKey];
+            }
+        }
+        if (newTemporaryPresets.size > 0) {
+            for (const field of presetLists) {
+                this.state.base[field] = this.state.base[field].filter(
+                    (slug) => !newTemporaryPresets.has(slug),
+                );
+            }
         }
     };
 
@@ -869,7 +882,6 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             })
             .then((loadedPresets) => {
                 this.mergeLoadedPresets(loadedPresets);
-                this.state = this.getPersistedState();
                 this.emitStateChange();
             });
         // attach a no-op handler so fire-and-forget callers don't leak an unhandled rejection
