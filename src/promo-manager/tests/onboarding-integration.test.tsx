@@ -1,7 +1,7 @@
 import {Controller as OnboardingController} from '../../controller';
 import {Controller} from '../core/controller';
 import {testOptions} from './options';
-import {getAnchorElement, getOptionsWithPromo} from '../../tests/utils';
+import {getAnchorElement, getOptionsWithCombined, getOptionsWithPromo} from '../../tests/utils';
 import {waitForNextTick} from './utils';
 import {PromoPresetsPlugin} from '../../plugins/promo-presets';
 import {PromoTabSyncPlugin} from '../plugins/promo-tab-sync-plugin';
@@ -585,6 +585,334 @@ describe('promos behavior', function () {
         });
 
         expect(controller.state.base.activePromo).toBe(null);
+    });
+});
+
+describe('temporary presets', () => {
+    it('releases a reserved preset-mode slot when a combined suggestion cannot start', async () => {
+        const options = getOptionsWithCombined({activePresets: [], suggestedPresets: []});
+        const presets = options.config.presets;
+        const onboarding = new OnboardingController({
+            ...options,
+            config: {
+                presets: {
+                    ...presets,
+                    internal1: {...presets.internal1, persistence: 'temporary'},
+                    combinedPreset: {...presets.combinedPreset, visibility: 'alwaysHidden'},
+                },
+            },
+            dateNow: () => new Date(Date.UTC(2025, 0, 1)),
+        });
+        const manager = new Controller({
+            ...testOptions,
+            config: {promoGroups: [{slug: 'guides', promos: [{slug: 'combinedPreset'}]}]},
+            onboarding: {getInstance: () => onboarding, groupSlug: 'guides', mode: 'preset'},
+            dateNow: () => Date.UTC(2025, 0, 1),
+        });
+        const reserved = vi.fn();
+        onboarding.events.subscribe('beforeSuggestPreset', () =>
+            reserved(manager.getActivePromo()),
+        );
+        await manager.ensureInit();
+
+        expect(await onboarding.suggestPresetOnce('combinedPreset')).toBe(false);
+        expect(reserved).toHaveBeenCalledWith('combinedPreset');
+        expect(manager.getActivePromo()).toBe(null);
+        expect(manager.state.base.activeQueue).toEqual([]);
+    });
+
+    const getTemporaryData = ({
+        beforeShowHint,
+        autoPass = false,
+        internal = false,
+        mode = 'hint',
+    }: {
+        beforeShowHint?: () => Promise<boolean>;
+        autoPass?: boolean;
+        internal?: boolean;
+        mode?: OnboardingIntegrationOptions['mode'];
+    } = {}) => {
+        const options = getOptionsWithPromo({
+            wizardState: 'hidden',
+            availablePresets: [],
+            activePresets: [],
+            suggestedPresets: [],
+        });
+        const preset = options.config.presets.coolNewFeature;
+        const onboardingController = new OnboardingController({
+            ...options,
+            dateNow: () => new Date(Date.UTC(2025, 0, 1)),
+            plugins: internal ? [] : options.plugins,
+            hooks: {beforeShowHint},
+            config: {
+                presets: {
+                    ...options.config.presets,
+                    coolNewFeature: {
+                        ...preset,
+                        ...(internal ? {type: 'internal' as const} : {}),
+                        persistence: 'temporary',
+                        steps: autoPass
+                            ? [{...preset.steps[0], passMode: 'onShowHint'}]
+                            : [
+                                  ...preset.steps,
+                                  {slug: 'showSecondStep', name: '', description: ''},
+                              ],
+                    },
+                },
+            },
+        });
+        const controller = new Controller({
+            ...testOptions,
+            config: {
+                promoGroups: [
+                    {
+                        slug: 'hintPromos',
+                        promos: [
+                            {slug: 'coolNewFeature', trigger: {on: 'enterPage'}},
+                            {slug: 'nextPromo'},
+                        ],
+                    },
+                ],
+            },
+            onboarding: {
+                getInstance: () => onboardingController,
+                groupSlug: 'hintPromos',
+                mode,
+            },
+            dateNow: () => Date.UTC(2025, 0, 1),
+        });
+        return {onboardingController, controller, onSave: options.onSave};
+    };
+
+    const startTemporaryPreset = async () => {
+        const {onboardingController, controller} = getTemporaryData();
+
+        await controller.ensureInit();
+        await onboardingController.runPreset('coolNewFeature');
+        await onboardingController.stepElementReached({
+            stepSlug: 'showCoolFeature',
+            element: getAnchorElement(),
+        });
+        expect(controller.getActivePromo()).toBe('coolNewFeature');
+        expect(onboardingController.hintStore.state.open).toBe(true);
+        expect(await controller.requestStart('nextPromo')).toBe(false);
+
+        return {onboardingController, controller};
+    };
+
+    it('does not start a temporary promo from a configured trigger', async () => {
+        const {controller} = getTemporaryData();
+
+        await controller.ensureInit();
+        await controller.sendEvent('enterPage');
+
+        expect(controller.getActivePromo()).toBe(null);
+        expect(controller.state.base.activeQueue).toEqual([]);
+    });
+
+    it('holds the promo slot between steps and releases it on completion', async () => {
+        const {onboardingController, controller} = await startTemporaryPreset();
+
+        await onboardingController.passStep('showCoolFeature');
+        expect(controller.getActivePromo()).toBe('coolNewFeature');
+        expect(controller.state.base.activeQueue).toEqual(['nextPromo']);
+
+        await onboardingController.stepElementReached({
+            stepSlug: 'showSecondStep',
+            element: getAnchorElement(),
+        });
+        expect(onboardingController.hintStore.state.hint?.step.slug).toBe('showSecondStep');
+        await onboardingController.passStep('showSecondStep');
+
+        expect(controller.getActivePromo()).toBe('nextPromo');
+        expect(controller.state.progress?.finishedPromos).toEqual(['coolNewFeature']);
+    });
+
+    it.each([
+        {mode: 'hint', internal: false},
+        {mode: 'hint', internal: true},
+        {mode: 'preset', internal: false},
+    ] as const)(
+        'preserves completion when a replay is cancelled in $mode mode, internal=$internal',
+        async ({mode, internal}) => {
+            const {onboardingController, controller} = getTemporaryData({mode, internal});
+            const saveProgress = vi.spyOn(controller, 'saveProgress');
+            const finished = vi.fn();
+            onboardingController.events.subscribe('finishPreset', finished);
+
+            if (internal) {
+                onboardingController.events.subscribe('beforeShowHint', ({stepData}) =>
+                    controller.requestStart(stepData.preset),
+                );
+                onboardingController.events.subscribe('finishPreset', ({preset}) =>
+                    controller.finishPromo(preset),
+                );
+                onboardingController.events.subscribe('cancelPreset', ({preset}) =>
+                    controller.skipPromo(preset),
+                );
+            }
+
+            await controller.ensureInit();
+            const start = async () => {
+                expect(await onboardingController.runPreset('coolNewFeature')).toBe(true);
+                await onboardingController.stepElementReached({
+                    stepSlug: 'showCoolFeature',
+                    element: getAnchorElement(),
+                });
+                expect(onboardingController.hintStore.state.hint?.step.slug).toBe(
+                    'showCoolFeature',
+                );
+                expect(controller.getActivePromo()).toBe('coolNewFeature');
+            };
+
+            await start();
+            await onboardingController.passStep('showCoolFeature');
+            await onboardingController.passStep('showSecondStep');
+            expect(saveProgress).toHaveBeenCalledOnce();
+            expect(finished).toHaveBeenCalledOnce();
+
+            await start();
+            expect(await controller.requestStart('nextPromo')).toBe(false);
+            expect(controller.state.base.activeQueue).toEqual(['nextPromo']);
+            await onboardingController.cancelPreset('coolNewFeature');
+
+            expect(controller.getActivePromo()).toBe('nextPromo');
+            expect(finished).toHaveBeenCalledOnce();
+            expect(onboardingController.state.progress?.finishedPresets).toEqual([
+                'coolNewFeature',
+            ]);
+            expect(controller.state.progress).toEqual({
+                finishedPromos: ['coolNewFeature'],
+                progressInfoByPromo: {
+                    coolNewFeature: {lastCallTime: Date.UTC(2025, 0, 1)},
+                },
+            });
+            expect(saveProgress).toHaveBeenCalledOnce();
+        },
+    );
+
+    it('replays after loading saved promo completion', async () => {
+        const {onboardingController, options} = getData();
+        const preset = onboardingController.options.config.presets.coolNewFeature;
+
+        if (preset.type !== 'combined') preset.persistence = 'temporary';
+
+        const saved = {
+            finishedPromos: ['coolNewFeature', 'coolNewFeature2'],
+            progressInfoByPromo: {
+                coolNewFeature: {lastCallTime: 1},
+                coolNewFeature2: {lastCallTime: 2},
+            },
+        };
+        const controller = new Controller({
+            ...options,
+            progressState: undefined,
+            getProgressState: async () => saved,
+        });
+        expect(await onboardingController.runPreset('coolNewFeature')).toBe(true);
+        await onboardingController.stepElementReached({
+            stepSlug: 'showCoolFeature',
+            element: getAnchorElement(),
+        });
+
+        expect(onboardingController.hintStore.state.hint?.step.slug).toBe('showCoolFeature');
+        expect(controller.getActivePromo()).toBe('coolNewFeature');
+        expect(controller.state.progress).toEqual(saved);
+    });
+
+    it('releases the promo slot without saving progress when cancelled between hints', async () => {
+        const {onboardingController, controller} = await startTemporaryPreset();
+
+        await onboardingController.passStep('showCoolFeature');
+        expect(onboardingController.hintStore.state.open).toBe(false);
+        expect(controller.getActivePromo()).toBe('coolNewFeature');
+
+        await onboardingController.cancelPreset('coolNewFeature');
+
+        expect(controller.getActivePromo()).toBe('nextPromo');
+        expect(controller.state.progress?.finishedPromos).toEqual([]);
+        expect(controller.state.progress?.progressInfoByPromo).toEqual({});
+    });
+
+    it.each([
+        {mode: 'hint', action: 'dismissed'},
+        {mode: 'hint', action: 'cancelled'},
+        {mode: 'preset', action: 'dismissed'},
+        {mode: 'preset', action: 'cancelled'},
+    ] as const)(
+        'saves completion in $mode mode and releases the slot when the final hint is $action',
+        async ({mode, action}) => {
+            const {onboardingController, controller, onSave} = getTemporaryData({
+                autoPass: true,
+                mode,
+            });
+            const started = vi.fn();
+            const finished = vi.fn();
+
+            onboardingController.events.subscribe('runPreset', started);
+            onboardingController.events.subscribe('finishPreset', finished);
+            await controller.ensureInit();
+            expect(await onboardingController.runPreset('coolNewFeature')).toBe(true);
+            expect(controller.getActivePromo()).toBe(mode === 'preset' ? 'coolNewFeature' : null);
+            await onboardingController.stepElementReached({
+                stepSlug: 'showCoolFeature',
+                element: getAnchorElement(),
+            });
+            expect(onSave.progress).toHaveBeenCalledWith({
+                finishedPresets: ['coolNewFeature'],
+                presetPassedSteps: {},
+            });
+            expect(onboardingController.hintStore.state.open).toBe(true);
+            expect(started).toHaveBeenCalledOnce();
+            expect(finished).toHaveBeenCalledOnce();
+            expect(controller.getActivePromo()).toBe('coolNewFeature');
+            expect(await controller.requestStart('nextPromo')).toBe(false);
+            expect(controller.state.base.activeQueue).toEqual(['nextPromo']);
+
+            if (action === 'dismissed') {
+                onboardingController.closeHintByUser('showCoolFeature');
+            } else {
+                await onboardingController.cancelPreset('coolNewFeature');
+            }
+
+            expect(onboardingController.hintStore.state.open).toBe(false);
+            expect(finished).toHaveBeenCalledOnce();
+            expect(controller.getActivePromo()).toBe('nextPromo');
+            expect(controller.state.progress?.finishedPromos).toEqual(['coolNewFeature']);
+        },
+    );
+
+    it('does not acquire the slot after an earlier hint hook outlives a cancelled run', async () => {
+        let notifyHookStarted!: () => void;
+        let resolveHook!: (allow: boolean) => void;
+        const hookStarted = new Promise<void>((resolve) => {
+            notifyHookStarted = resolve;
+        });
+        const hookResult = new Promise<boolean>((resolve) => {
+            resolveHook = resolve;
+        });
+        const {onboardingController, controller} = getTemporaryData({
+            beforeShowHint: () => {
+                notifyHookStarted();
+                return hookResult;
+            },
+        });
+
+        await controller.ensureInit();
+        await onboardingController.runPreset('coolNewFeature');
+        const appearance = onboardingController.stepElementReached({
+            stepSlug: 'showCoolFeature',
+            element: getAnchorElement(),
+        });
+        await hookStarted;
+
+        await onboardingController.cancelPreset('coolNewFeature');
+        resolveHook(true);
+        await appearance;
+
+        expect(controller.getActivePromo()).toBe(null);
+        expect(controller.state.base.activeQueue).toEqual([]);
+        expect(onboardingController.hintStore.state.open).toBe(false);
     });
 });
 

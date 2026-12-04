@@ -73,14 +73,15 @@ export class PromoTabSyncPlugin implements PromoManagerPlugin {
 
                             const freshFinished = lsValue.value.finishedPromos ?? [];
                             const freshProgressInfo = lsValue.value.progressInfoByPromo ?? {};
+                            const onboarding = promoManager.options.onboarding?.getInstance();
                             const invalidated =
                                 activePromo &&
+                                !onboarding?.isTemporaryPreset(activePromo) &&
                                 (freshFinished.includes(activePromo) ||
                                     Boolean(freshProgressInfo[activePromo]));
                             if (invalidated) {
                                 promoManager.skipPromo(activePromo);
 
-                                const onboarding = promoManager.options.onboarding?.getInstance();
                                 if (onboarding?.hintStore.state.hint?.preset === activePromo) {
                                     onboarding.hintStore.closeHint('externalEvent');
                                 }
