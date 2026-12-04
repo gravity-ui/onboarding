@@ -1,11 +1,33 @@
-import {createAsyncPresets, createOnboarding, createPreset, createStep} from '../index';
+import {
+    createAsyncPresets,
+    createLazyPreset,
+    createOnboarding,
+    createPreset,
+    createStep,
+} from '../index';
 
-const {useOnboardingStep} = createOnboarding({
+const options = {
     config: {
         presets: {
             syncPreset: createPreset({
                 name: 'Sync',
                 steps: [createStep({slug: 'syncStep', name: '', description: ''})],
+            }),
+            lazyPreset: createLazyPreset({
+                name: 'Lazy',
+                steps: ['lazyStep'],
+                load: async () =>
+                    createPreset({
+                        name: 'Lazy loaded',
+                        steps: [
+                            createStep({
+                                slug: 'lazyStep',
+                                name: '',
+                                description: '',
+                                hintParams: {placement: 'bottom'},
+                            }),
+                        ],
+                    }),
             }),
         },
         asyncPresets: async () =>
@@ -22,12 +44,15 @@ const {useOnboardingStep} = createOnboarding({
         state: () => Promise.resolve(),
         progress: () => Promise.resolve(),
     },
-});
+};
 
-// Never called — body exists only for compile-time @ts-expect-error checks.
+const {useOnboardingStep} = createOnboarding(options);
+
+// Never called — body exists only for compile-time checks.
 function _typeChecks() {
     useOnboardingStep('syncStep');
     useOnboardingStep('asyncStep');
+    useOnboardingStep('lazyStep');
 
     // @ts-expect-error — unknown slug must fail to compile
     useOnboardingStep('unknownStep');
