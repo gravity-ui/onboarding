@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.13.0](https://github.com/gravity-ui/onboarding/compare/v1.12.4...v1.13.0) (2026-12-04)
+
+
+### Features
+
+* **onboarding:** support temporary presets ([8ad5c78](https://github.com/gravity-ui/onboarding/commit/8ad5c78bed8e18d9bf74f694da4121c04ae12d97))
+* **promo-manager:** add activation pause and resume ([7427dde](https://github.com/gravity-ui/onboarding/commit/7427dded629d61df5390800a160e95f9e8549a54))
+* **promo-manager:** add onboarding integration by preset and event-based activation ([83b531d](https://github.com/gravity-ui/onboarding/commit/83b531dd8f3cf6ff1a951612fbdb5047742c7614))
+* **promo-manager:** preserve active preset on page reload ([b1b4095](https://github.com/gravity-ui/onboarding/commit/b1b40953122ee5a794c93cf365762856c7bb63b9))
+* **promo-manager:** preserve active promo, re-suggest presets on reinitialize ([9abf415](https://github.com/gravity-ui/onboarding/commit/9abf41587dbb80e6599ef80fbb4efb1f3fdeb4ea))
+
+
+### Bug Fixes
+
+* **onboarding:** add readyForHint to depndencies in useOnboardingStepBySelector ([055a879](https://github.com/gravity-ui/onboarding/commit/055a879747e47bbe7b974c5d58e48ef0dcc2d655))
+* **onboarding:** preserve running guides when loading presets ([a87563b](https://github.com/gravity-ui/onboarding/commit/a87563b93c0aa492bd10e591685010d0b5cbb516))
+* **onboarding:** reset temporary preset progress on every run ([56d3418](https://github.com/gravity-ui/onboarding/commit/56d3418234c6b430f4f8c42757a0955310367787))
+* **onboarding:** reset temporary steps before run listeners ([7128f10](https://github.com/gravity-ui/onboarding/commit/7128f104217b6252f6b75c60c681bbce76cdbf4b))
+* **promo-manager:** integrate temporary guides with preset mode ([9152d65](https://github.com/gravity-ui/onboarding/commit/9152d656e929a7e20c4073136ce2bf0764a2cb33))
+* **promo-manager:** isolate base state during invalidation ([f3c1f0c](https://github.com/gravity-ui/onboarding/commit/f3c1f0c1f241a26aa403c6db80353d1b1b7146b8))
+* **promo-manager:** make invalidateBaseState parameterless and preserve active ([b916f87](https://github.com/gravity-ui/onboarding/commit/b916f872bb9f56bc42e0161f2ef80064a5fdd99d))
+* **promo-manager:** make reinitialize parameter-less and always keep active promo ([0ad82c4](https://github.com/gravity-ui/onboarding/commit/0ad82c48a76ccf6663c10dae726efe7773c2c0a2))
+
 ## [1.12.4](https://github.com/gravity-ui/onboarding/compare/v1.12.3...v1.12.4) (2026-10-09)
 
 
