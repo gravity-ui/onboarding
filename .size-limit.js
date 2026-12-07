@@ -1,7 +1,7 @@
 module.exports = [
     {
         path: 'src/index.ts',
-        limit: '5.8 kB',
+        limit: '6.2 kB',
     },
     {
         path: 'src/promo-manager.ts',

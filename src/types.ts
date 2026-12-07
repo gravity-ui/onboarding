@@ -33,6 +33,7 @@ export type PresetStep<Steps extends string, HintParams> = {
     description: string;
     placement?: HintPlacement;
     passMode?: 'onAction' | 'onShowHint';
+    targetAction?: string;
     hintParams?: HintParams;
     closeOnElementUnmount?: boolean;
     passRestriction?: 'afterPrevious';
@@ -141,6 +142,12 @@ export type ProgressState = {
     finishedPresets: string[];
 };
 
+export type TargetActionsOptions = {
+    completed?: readonly string[];
+    getCompleted?: () => Promise<readonly string[]>;
+    saveCompletion?: (actionId: string) => void | Promise<void>;
+};
+
 export type ReachElementParams<Presets, Steps> = {
     preset: Presets;
     stepSlug: Steps;
@@ -156,6 +163,7 @@ export type ShowHintParams<HintParams, Presets extends string, Steps extends str
 export type InitOptions<HintParams, Presets extends string, Steps extends string> = {
     config: InitConfig<HintParams, Presets, Steps>;
     globalSwitch?: 'off';
+    targetActions?: TargetActionsOptions;
     baseState: Partial<BaseState> | undefined;
     progressState?: Partial<ProgressState>;
     getProgressState: () => Promise<Partial<ProgressState>>;
@@ -197,7 +205,10 @@ export type EventsMap<
     Steps extends string = string,
 > = {
     showHint: {preset: Presets; step: Steps};
-    stepPass: {preset: Presets; step: Steps};
+    stepPass: {preset: Presets; step: Steps} & (
+        {source?: undefined; actionId?: undefined} | {source: 'targetAction'; actionId: string}
+    );
+    targetActionCompleted: {actionId: string; firstCompletion: boolean};
     addPreset: {preset: Presets};
     beforeRunPreset: {preset: Presets};
     runPreset: {preset: Presets};

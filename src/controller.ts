@@ -17,6 +17,7 @@ import {HintStore} from './hints/hintStore';
 import {Logger, createLogger} from './logger';
 import {createDebounceHandler} from './debounce';
 import {EventEmitter} from './event-emitter';
+import {TargetActionStore} from './target-actions';
 
 type Listener = () => void;
 
@@ -87,6 +88,7 @@ export class Controller<HintParams, Presets extends string, Steps extends string
 
     private presetsLoadingPromise: Promise<void> | undefined;
     private presetLoadingPromises = new Map<string, Promise<void>>();
+    private actionStore?: TargetActionStore;
 
     constructor(
         options: InitOptions<HintParams, Presets, Steps>,
@@ -193,6 +195,28 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         };
     };
 
+    loadTargetActions = () => this.targetActions.load();
+
+    hasCompletedAction = (actionId: string) => this.targetActions.has(actionId);
+
+    completeAction = async (actionId: string) => {
+        const {hint} = this.hintStore.state;
+        const recorded = this.targetActions
+            .complete(actionId)
+            .then((firstCompletion) =>
+                this.events.emit('targetActionCompleted', {actionId, firstCompletion}),
+            );
+        const stepCompletion =
+            hint?.step.targetAction === actionId &&
+            this.hintStore.state.open &&
+            this.state.base.enabled &&
+            this.state.base.activePresets.includes(hint.preset)
+                ? this.passPresetStep(hint.preset, hint.step.slug, actionId)
+                : undefined;
+
+        await Promise.all([recorded, stepCompletion]);
+    };
+
     passStep = async (stepSlug: Steps) => {
         if (this.status === 'disabled') {
             return;
@@ -224,36 +248,7 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             }
         }
 
-        const temporary = this.isTemporaryPreset(preset);
-        if (temporary && !this.state.base.activePresets.includes(preset)) {
-            return;
-        }
-
-        const step = this.getStepBySlugAndPreset(stepSlug, preset);
-        if (step?.passRestriction === 'afterPrevious') {
-            const nextStepSlug = this.findNextStepForPreset(preset);
-            if (nextStepSlug !== stepSlug) {
-                this.logger.debug(
-                    'Pass restriction passAvailable=afterPrevious for step',
-                    stepSlug,
-                );
-                return;
-            }
-        }
-
-        await this.savePassedStepData(preset, stepSlug, () => {
-            step?.hooks?.onStepPass?.();
-            this.events.emit('stepPass', {preset, step: stepSlug});
-
-            if (
-                step?.passMode !== 'onShowHint' &&
-                (!temporary || this.hintStore.state.hint?.preset === preset)
-            ) {
-                this.logger.debug('Close hint on step', stepSlug);
-                this.closeHintByUser(undefined, 'stepPassed');
-                this.checkReachedHints();
-            }
-        });
+        await this.passPresetStep(preset, stepSlug);
     };
 
     setWizardState = async (state: BaseState['wizardState']) => {
@@ -916,6 +911,11 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         return loading;
     }
 
+    private get targetActions() {
+        this.actionStore ??= new TargetActionStore(this.options.targetActions);
+        return this.actionStore;
+    }
+
     private getPresetHooks(requested: Presets, resolved: Presets) {
         const slugs = requested === resolved ? [resolved] : [requested, resolved];
         return slugs
@@ -1242,6 +1242,46 @@ export class Controller<HintParams, Presets extends string, Steps extends string
 
     private getPassedSteps(preset: Presets) {
         return this.state.progress?.presetPassedSteps[preset] ?? [];
+    }
+
+    private async passPresetStep(preset: Presets, stepSlug: Steps, actionId?: string) {
+        const temporary = this.isTemporaryPreset(preset);
+        if (temporary && !this.state.base.activePresets.includes(preset)) {
+            return;
+        }
+
+        const step = this.getStepBySlugAndPreset(stepSlug, preset);
+        if (step?.passRestriction === 'afterPrevious') {
+            const nextStepSlug = this.findNextStepForPreset(preset);
+            if (nextStepSlug !== stepSlug) {
+                this.logger.debug(
+                    'Pass restriction passAvailable=afterPrevious for step',
+                    stepSlug,
+                );
+                return;
+            }
+        }
+
+        const visibleHint = this.hintStore.state.hint;
+        await this.savePassedStepData(preset, stepSlug, () => {
+            step?.hooks?.onStepPass?.();
+            this.events.emit(
+                'stepPass',
+                actionId === undefined
+                    ? {preset, step: stepSlug}
+                    : {preset, step: stepSlug, source: 'targetAction', actionId},
+            );
+
+            if (
+                step?.passMode !== 'onShowHint' &&
+                (!temporary || this.hintStore.state.hint?.preset === preset) &&
+                (actionId === undefined || this.hintStore.state.hint === visibleHint)
+            ) {
+                this.logger.debug('Close hint on step', stepSlug);
+                this.closeHintByUser(undefined, 'stepPassed');
+                this.checkReachedHints();
+            }
+        });
     }
 
     private async savePassedStepData(preset: Presets, step: Steps, callback?: () => void) {

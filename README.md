@@ -424,15 +424,49 @@ Semantics:
 - If the loaded body's step slugs diverge from the stub's declared steps, an error is logged — routing follows the stub before the load and the body after it.
 - **Failure semantics differ from `asyncPresets**: a failed lazy loader is retried on the next triggering call** — the rejection is not cached, so a transient offline period or a stale chunk URL after a deploy recovers without recreating the controller. Each failure logs an error.
 
+### Target actions
+
+Set `targetAction: 'exportReport'` on any step that teaches the user to export a report. Several steps can share an action ID. Call `controller.completeAction` after the export succeeds. It records the action even when onboarding is disabled. If a matching hint is visible, the action also passes that step. A Next button that calls `passStep` completes only the step.
+
+```ts
+const {controller} = createOnboarding({
+    ...onboardingOptions,
+    targetActions: {
+        getCompleted: () => preferences.loadCompletedActions(),
+        saveCompletion: (actionId) => preferences.addCompletedAction(actionId),
+    },
+});
+
+async function handleExport() {
+    await exportReport();
+    await controller.completeAction('exportReport');
+}
+```
+
+The host provides persistence for the current user. Supply known IDs in `targetActions.completed` or load them with `getCompleted`. Implement `saveCompletion` as an idempotent add of a single ID. Await `controller.loadTargetActions()` before evaluating synchronous conditions that depend on saved progress.
+
+```ts
+await controller.loadTargetActions();
+
+const exportPromo = {
+    slug: 'exportGuide',
+    conditions: [() => !controller.hasCompletedAction('exportReport')],
+};
+```
+
+Reporting an action immediately makes it available to conditions and advances the matching visible step. When that step passes, the `stepPass` event includes `source: 'targetAction'` and `actionId`. If loading or saving fails, `completeAction` rejects and the application can retry.
+
+Subscribe to `targetActionCompleted` to receive `{actionId, firstCompletion}` for each successful report. `firstCompletion` is true when the controller records a previously unseen ID. Loading saved IDs restores their completion state silently.
+
 ## Events
 
-You can use event system. Available events: `showHint`, `stepPass`, `addPreset`, `beforeRunPreset`, `runPreset`, `finishPreset`, `cancelPreset`, `beforeSuggestPreset`, `stepElementReached`, `beforeShowHint`, `stateChange`, `hintDataChanged`, `closeHint`, `init`, `wizardStateChange`
+You can use event system. Available events: `showHint`, `stepPass`, `targetActionCompleted`, `addPreset`, `beforeRunPreset`, `runPreset`, `finishPreset`, `cancelPreset`, `beforeSuggestPreset`, `stepElementReached`, `beforeShowHint`, `stateChange`, `hintDataChanged`, `closeHint`, `init`, `wizardStateChange`
 
 ```typescript jsx
 controller.events.subscribe('beforeShowHint', callback);
 ```
 
-Callbacks can be async. Some events can cancel target action: `stepElementReached`, `beforeShowHint`, `beforeSuggestPreset`
+Callbacks can be async. Returning `false` from `stepElementReached`, `beforeShowHint` or `beforeSuggestPreset` cancels the corresponding onboarding operation.
 
 ```typescript jsx
 controller.events.subscribe('stepElementReached', async () => {
