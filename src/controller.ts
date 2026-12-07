@@ -211,15 +211,17 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         await this.ensureRunning();
         this.progressLoadedGuard();
 
-        const passedSteps = this.state.progress.presetPassedSteps[preset] ?? [];
-        if (passedSteps.includes(stepSlug)) {
-            this.logger.debug('Step already passed', preset, stepSlug);
-            return;
-        }
+        if (this.isLazyStub(preset)) {
+            const passedSteps = this.state.progress.presetPassedSteps[preset] ?? [];
+            if (passedSteps.includes(stepSlug)) {
+                this.logger.debug('Step already passed', preset, stepSlug);
+                return;
+            }
 
-        if (this.isLazyStub(preset) && !(await this.ensurePresetLoaded(preset))) {
-            this.logger.debug('Skip step pass — lazy preset failed to load', preset, stepSlug);
-            return;
+            if (!(await this.ensurePresetLoaded(preset))) {
+                this.logger.debug('Skip step pass — lazy preset failed to load', preset, stepSlug);
+                return;
+            }
         }
 
         const temporary = this.isTemporaryPreset(preset);
@@ -350,6 +352,14 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         }
 
         const isLazyStub = this.isLazyStub(preset);
+
+        if (!isLazyStub) {
+            const stepPrecheck = this.getStepBySlugAndPreset(stepSlug, preset);
+            if (!stepPrecheck) {
+                this.logger.debug('Unknown step', preset, stepSlug);
+                return;
+            }
+        }
 
         const allowRun = await this.events.emit('beforeShowHint', {stepData});
         if (!allowRun) {
@@ -909,9 +919,12 @@ export class Controller<HintParams, Presets extends string, Steps extends string
     private getPresetHooks(requested: Presets, resolved: Presets) {
         const slugs = requested === resolved ? [resolved] : [requested, resolved];
         return slugs
-            .map((slug) => (this.options.config.presets[slug] && this.options.config.presets[slug].type !== 'lazy')
-                ? this.options.config.presets[slug].hooks
-                : undefined)
+            .map((slug) =>
+                this.options.config.presets[slug] &&
+                this.options.config.presets[slug].type !== 'lazy'
+                    ? this.options.config.presets[slug].hooks
+                    : undefined,
+            )
             .filter((hooks) => hooks !== undefined);
     }
     private isLazyStub(slug: string): boolean {

@@ -567,7 +567,7 @@ const getLazyOptions = (
     return {options, loader};
 };
 
-describe('lazy presets — passStep finishes preset (Bug 6.2)', () => {
+describe('lazy presets — passStep finishes preset', () => {
     it('passing the last step of a lazy preset finishes the preset and fires onEnd', async () => {
         const {options} = getLazyOptions();
         const onEnd = vi.fn();
@@ -615,7 +615,7 @@ describe('lazy presets — passStep finishes preset (Bug 6.2)', () => {
     });
 });
 
-describe('lazy presets — runPreset returns false on loader failure (Bug 6.3)', () => {
+describe('lazy presets — runPreset returns false on loader failure', () => {
     it('returns false instead of throwing when lazy loader rejects', async () => {
         const base = getOptions();
         const controller = new Controller({
@@ -640,7 +640,7 @@ describe('lazy presets — runPreset returns false on loader failure (Bug 6.3)',
     });
 });
 
-describe('lazy presets — rejected promise cache eviction (Bug 6.4)', () => {
+describe('lazy presets — rejected promise cache eviction', () => {
     it('a failed load is evicted so the next loadPreset call retries the loader', async () => {
         let callCount = 0;
         const {options} = getLazyOptions(() => {
@@ -679,7 +679,7 @@ describe('lazy presets — rejected promise cache eviction (Bug 6.4)', () => {
     });
 });
 
-describe('lazy presets — stepElementReached triggers load (W1 fix)', () => {
+describe('lazy presets — stepElementReached triggers load', () => {
     it('reaching the step of an active lazy preset loads the body and shows hint', async () => {
         const {options} = getLazyOptions();
         const controller = new Controller(options as any);
