@@ -5,7 +5,8 @@ import {getAnchorElement, getOptionsWithCombined, getOptionsWithPromo} from '../
 import {waitForNextTick} from './utils';
 import {PromoPresetsPlugin} from '../../plugins/promo-presets';
 import {PromoTabSyncPlugin} from '../plugins/promo-tab-sync-plugin';
-import type {OnboardingIntegrationOptions, PromoOptions} from '../core/types';
+import type {Condition, OnboardingIntegrationOptions, PromoOptions} from '../core/types';
+import type {LazyPreset} from '../../types';
 
 const getData = () => {
     const onboardingController = new OnboardingController(
@@ -35,7 +36,7 @@ const getData = () => {
 };
 
 const getPresetModeData = () => {
-    const onboardingController = new OnboardingController({
+    const onboardingController = new OnboardingController<any, string, string>({
         config: {
             presets: {
                 coolNewFeature: {
@@ -94,7 +95,7 @@ const getSuggestRetryData = (
     promoGroups: PromoOptions['config']['promoGroups'],
     integrationOverrides: Partial<OnboardingIntegrationOptions> = {},
 ) => {
-    const onboardingController = new OnboardingController({
+    const onboardingController = new OnboardingController<any, string, string>({
         config: {
             presets: {
                 promoFeature: {
@@ -1173,7 +1174,7 @@ describe('preset mode', function () {
     });
 
     it('presets split across two groups with independent conditions', async function () {
-        const onboardingController = new OnboardingController({
+        const onboardingController = new OnboardingController<any, string, string>({
             config: {
                 presets: {
                     featureA: {
@@ -1242,7 +1243,7 @@ describe('preset mode', function () {
     });
 
     it('reinitialize() keeps an in-progress multi-step preset alive by default', async function () {
-        const onboardingController = new OnboardingController({
+        const onboardingController = new OnboardingController<any, string, string>({
             config: {
                 presets: {
                     multiStepFeature: {
@@ -1454,7 +1455,7 @@ describe('hint mode (default) regression', function () {
 
 describe('preset mode reload continuation and suggest lifecycle', function () {
     it('preset restored from persisted onboarding state continues after a reload', async function () {
-        const onboardingController = new OnboardingController({
+        const onboardingController = new OnboardingController<any, string, string>({
             config: {
                 presets: {
                     promoFeature: {
@@ -1622,6 +1623,195 @@ describe('preset mode reload continuation and suggest lifecycle', function () {
 
         expect(controller.state.base.activeQueue).toEqual([]);
         expect(controller.state.base.activePromo).toBe(null);
+        expect(onboardingController.hintStore.state.open).toBe(false);
+    });
+});
+
+describe('async preset resolution', function () {
+    const asyncPresetBody = {
+        name: 'Async hidden feature',
+        visibility: 'alwaysHidden' as const,
+        steps: [{slug: 'showAsyncFeature', name: '', description: ''}],
+    };
+
+    const getAsyncData = (opts?: {loader?: () => Promise<any>}) => {
+        const loader = vi.fn(opts?.loader ?? (() => Promise.resolve(asyncPresetBody)));
+
+        const onboardingBase = getOptionsWithPromo({
+            wizardState: 'hidden',
+            availablePresets: ['createProject', 'coolNewFeature', 'asyncHiddenFeature'],
+            activePresets: ['createProject', 'coolNewFeature', 'asyncHiddenFeature'],
+        });
+
+        const onboardingController = new OnboardingController<any, string, string>({
+            ...onboardingBase,
+            config: {
+                ...onboardingBase.config,
+                presets: {
+                    ...onboardingBase.config.presets,
+                    asyncHiddenFeature: {
+                        type: 'lazy' as const,
+                        name: 'Async hidden feature',
+                        visibility: 'alwaysHidden' as const,
+                        steps: ['showAsyncFeature'],
+                        load: loader,
+                    },
+                },
+            },
+        });
+
+        const options = {
+            ...testOptions,
+            config: {
+                promoGroups: [
+                    {
+                        slug: 'hintPromos',
+                        conditions: [] as Condition[],
+                        promos: [],
+                    },
+                ],
+            },
+            onboarding: {
+                getInstance: () => onboardingController,
+                groupSlug: 'hintPromos',
+            },
+        };
+
+        return {onboardingController, options, loader};
+    };
+
+    it('lazy preset is auto-injected as a promo on init without loading its body', async function () {
+        const {options, loader} = getAsyncData();
+        const controller = new Controller(options);
+
+        await controller.ensureInit();
+
+        // The lazy-backed promo is auto-discovered and injected — no explicit declaration needed
+        const {promos} = controller.options.config.promoGroups[0];
+        expect(promos).toEqual([
+            {slug: 'coolNewFeature', conditions: []},
+            {slug: 'coolNewFeature2', conditions: []},
+            {slug: 'asyncHiddenFeature', conditions: []},
+        ]);
+
+        // Nothing is loaded at init
+        expect(loader).not.toHaveBeenCalled();
+    });
+
+    it('a lazy preset without alwaysHidden is not injected as a promo', async function () {
+        const {options, onboardingController, loader} = getAsyncData();
+        const asyncHiddenFeature = onboardingController.options.config.presets
+            .asyncHiddenFeature as LazyPreset<any, string>;
+        delete asyncHiddenFeature.visibility;
+        const controller = new Controller(options);
+
+        await controller.ensureInit();
+
+        // Only the explicitly alwaysHidden presets joined the promo group
+        const {promos} = controller.options.config.promoGroups[0];
+        expect(promos).toEqual([
+            {slug: 'coolNewFeature', conditions: []},
+            {slug: 'coolNewFeature2', conditions: []},
+        ]);
+        expect(loader).not.toHaveBeenCalled();
+    });
+
+    it('requestStart activates the lazy-backed promo without loading its body', async function () {
+        const {options, loader} = getAsyncData();
+        const controller = new Controller(options);
+
+        await controller.ensureInit();
+        expect(loader).not.toHaveBeenCalled();
+
+        const started = await controller.requestStart('asyncHiddenFeature');
+
+        expect(started).toBe(true);
+        expect(controller.state.base.activePromo).toBe('asyncHiddenFeature');
+
+        // Activation alone does not download the body — it loads at
+        // reach-time, behind the beforeShowHint gate.
+        await waitForNextTick();
+        expect(loader).not.toHaveBeenCalled();
+    });
+
+    it('reaching the lazy preset step activates the promo, then loads the body and shows the hint', async function () {
+        const {options, onboardingController, loader} = getAsyncData();
+        const controller = new Controller(options);
+
+        await controller.ensureInit();
+
+        // The reach goes through the beforeShowHint gate first: the promo
+        // activates on demand, and only then the body loads and the hint
+        // shows — all within the awaited reach call.
+        await onboardingController.stepElementReached({
+            stepSlug: 'showAsyncFeature',
+            element: getAnchorElement(),
+        });
+
+        expect(controller.state.base.activePromo).toBe('asyncHiddenFeature');
+        expect(loader).toHaveBeenCalledTimes(1);
+        expect(onboardingController.hintStore.state.open).toBe(true);
+        expect(onboardingController.hintStore.state.hint?.step.slug).toBe('showAsyncFeature');
+    });
+
+    it('a promo that fails its conditions does not trigger a body download', async function () {
+        const {options, onboardingController, loader} = getAsyncData();
+        options.config.promoGroups[0].conditions = [() => false];
+        const controller = new Controller(options);
+
+        await controller.ensureInit();
+
+        await onboardingController.stepElementReached({
+            stepSlug: 'showAsyncFeature',
+            element: getAnchorElement(),
+        });
+
+        // The promo lost the gate — no activation, no chunk request, no hint
+        expect(controller.state.base.activePromo).toBe(null);
+        expect(loader).not.toHaveBeenCalled();
+        expect(onboardingController.hintStore.state.open).toBe(false);
+    });
+
+    it('loader is called exactly once across repeated reaches and activations', async function () {
+        const {options, onboardingController, loader} = getAsyncData();
+        const controller = new Controller(options);
+
+        await controller.ensureInit();
+
+        const element = getAnchorElement();
+        await onboardingController.stepElementReached({
+            stepSlug: 'showAsyncFeature',
+            element,
+        });
+        expect(loader).toHaveBeenCalledTimes(1);
+
+        // A repeated reach with the hint open and a repeated requestStart
+        // both reuse the already-loaded body.
+        await onboardingController.stepElementReached({
+            stepSlug: 'showAsyncFeature',
+            element,
+        });
+        await controller.requestStart('asyncHiddenFeature');
+
+        expect(loader).toHaveBeenCalledTimes(1);
+    });
+
+    it('loader failure is logged and no hint is shown', async function () {
+        const {options, onboardingController} = getAsyncData({
+            loader: () => Promise.reject(new Error('offline')),
+        });
+        const controller = new Controller(options);
+
+        await controller.ensureInit();
+
+        // The reach activates the promo, but the body download fails — the
+        // promo stays active, no hint is shown, nothing crashes.
+        await onboardingController.stepElementReached({
+            stepSlug: 'showAsyncFeature',
+            element: getAnchorElement(),
+        });
+
+        expect(controller.state.base.activePromo).toBe('asyncHiddenFeature');
         expect(onboardingController.hintStore.state.open).toBe(false);
     });
 });
