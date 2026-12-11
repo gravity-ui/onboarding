@@ -28,3 +28,20 @@ export const createDebounceHandler = (targetFn: () => void, timeout: number) => 
         return controlledPromise.promise;
     };
 };
+
+export const createDebouncedAsyncHandler = (targetFn: () => Promise<void>, timeout: number) => {
+    let batch: Promise<void> | undefined;
+    let previous = Promise.resolve();
+    const schedule = createDebounceHandler(() => {
+        batch = undefined;
+    }, timeout);
+
+    return () => {
+        const ready = schedule();
+        if (!batch) {
+            batch = Promise.all([previous, ready]).then(targetFn);
+            previous = batch.catch(() => {});
+        }
+        return batch;
+    };
+};

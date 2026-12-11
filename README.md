@@ -426,16 +426,10 @@ Semantics:
 
 ### Target actions
 
-Set `targetAction: 'exportReport'` on any step that teaches the user to export a report. Several steps can share an action ID. Call `controller.completeAction` after the export succeeds. It records the action even when onboarding is disabled. If a matching hint is visible, the action also passes that step. A Next button that calls `passStep` completes only the step.
+Set `targetAction: 'exportReport'` on any step that teaches the user to export a report. Several steps can share an action ID. Call `controller.completeAction` after the export succeeds, even when onboarding is disabled. If a matching hint is visible, its step passes immediately and the `stepPass` event includes `source: 'targetAction'` and `actionId`. A Next button that calls `passStep` completes only the step.
 
 ```ts
-const {controller} = createOnboarding({
-    ...onboardingOptions,
-    targetActions: {
-        getCompleted: () => preferences.loadCompletedActions(),
-        saveCompletion: (actionId) => preferences.addCompletedAction(actionId),
-    },
-});
+const {controller} = createOnboarding(onboardingOptions);
 
 async function handleExport() {
     await exportReport();
@@ -443,10 +437,12 @@ async function handleExport() {
 }
 ```
 
-The host provides persistence for the current user. Supply known IDs in `targetActions.completed` or load them with `getCompleted`. Implement `saveCompletion` as an idempotent add of a single ID. Await `controller.loadTargetActions()` before evaluating synchronous conditions that depend on saved progress.
+The optional `ProgressState.completedActions` array stores completed action IDs alongside step and preset progress. The controller restores the snapshot from `progressState` or `getProgressState` and passes updated snapshots to `onSave.progress`. A snapshot that omits `completedActions` starts with no recorded actions.
+
+If progress loads asynchronously, await `controller.loadProgress()` before evaluating synchronous promo conditions. This loads the saved progress without starting onboarding.
 
 ```ts
-await controller.loadTargetActions();
+await controller.loadProgress();
 
 const exportPromo = {
     slug: 'exportGuide',
@@ -454,9 +450,7 @@ const exportPromo = {
 };
 ```
 
-Reporting an action immediately makes it available to conditions and advances the matching visible step. When that step passes, the `stepPass` event includes `source: 'targetAction'` and `actionId`. If loading or saving fails, `completeAction` rejects and the application can retry.
-
-Subscribe to `targetActionCompleted` to receive `{actionId, firstCompletion}` for each successful report. `firstCompletion` is true when the controller records a previously unseen ID. Loading saved IDs restores their completion state silently.
+Subscribe to `targetActionCompleted` to receive `{actionId, firstCompletion}` for each successful report. Concurrent reports of the same new ID share a save. If saving fails, `completeAction` rejects and the application can retry. `firstCompletion` is true when the controller records a previously unseen ID. Loading saved IDs restores their completion state silently.
 
 ## Events
 
