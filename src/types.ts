@@ -140,12 +140,7 @@ export type BaseState = {
 export type ProgressState = {
     presetPassedSteps: Record<string, string[]>;
     finishedPresets: string[];
-};
-
-export type TargetActionsOptions = {
-    completed?: readonly string[];
-    getCompleted?: () => Promise<readonly string[]>;
-    saveCompletion?: (actionId: string) => void | Promise<void>;
+    completedActions?: string[];
 };
 
 export type ReachElementParams<Presets, Steps> = {
@@ -163,7 +158,6 @@ export type ShowHintParams<HintParams, Presets extends string, Steps extends str
 export type InitOptions<HintParams, Presets extends string, Steps extends string> = {
     config: InitConfig<HintParams, Presets, Steps>;
     globalSwitch?: 'off';
-    targetActions?: TargetActionsOptions;
     baseState: Partial<BaseState> | undefined;
     progressState?: Partial<ProgressState>;
     getProgressState: () => Promise<Partial<ProgressState>>;
