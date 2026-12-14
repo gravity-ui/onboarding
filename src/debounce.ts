@@ -29,18 +29,23 @@ export const createDebounceHandler = (targetFn: () => void, timeout: number) => 
     };
 };
 
-export const createDebouncedAsyncHandler = (targetFn: () => Promise<void>, timeout: number) => {
-    let batch: Promise<void> | undefined;
+export const createDebouncedAsyncHandler = (
+    targetFn: () => Promise<void>,
+    timeout: number,
+    onError: (error: unknown) => void,
+) => {
+    let batch: {scheduled: Promise<void>; saved: Promise<void>} | undefined;
     let previous = Promise.resolve();
     const schedule = createDebounceHandler(() => {
         batch = undefined;
     }, timeout);
 
     return () => {
-        const ready = schedule();
+        const scheduled = schedule();
         if (!batch) {
-            batch = Promise.all([previous, ready]).then(targetFn);
-            previous = batch.catch(() => {});
+            const saved = Promise.all([previous, scheduled]).then(targetFn);
+            previous = saved.catch(onError).catch(() => {});
+            batch = {scheduled, saved};
         }
         return batch;
     };

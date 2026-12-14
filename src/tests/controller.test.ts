@@ -242,6 +242,79 @@ describe('store api', function () {
 
             expect(options.onSave.progress).toHaveBeenCalledTimes(1);
         });
+
+        it('preserves step and preset updates when the progress save fails', async () => {
+            const options = getOptions();
+            options.dateNow = () => NOW_DATE;
+            const error = new Error('progress save failed');
+            options.onSave.progress.mockRejectedValue(error);
+            const controller = new Controller(options);
+            options.logger.logger.error.mockClear();
+
+            await expect(controller.passStep('createSprint')).resolves.toBeUndefined();
+            expect(controller.state.progress?.presetPassedSteps.createProject).toEqual([
+                'openBoard',
+                'createSprint',
+            ]);
+            await expect(controller.finishPreset('createProject')).resolves.toBe(true);
+            expect(controller.state.progress?.finishedPresets).toContain('createProject');
+
+            await expect(controller.runPreset('createQueue')).resolves.toBe(true);
+            expect(options.onSave.progress).toHaveBeenCalledTimes(2);
+            expect(options.logger.logger.error.mock.calls).toEqual([
+                ['Failed to save onboarding progress', error],
+                ['Failed to save onboarding progress', error],
+            ]);
+        });
+
+        it('passes a step as soon as its progress save is dispatched', async () => {
+            const options = getOptions();
+            options.dateNow = () => NOW_DATE;
+            const saving = createControlledPromise();
+            options.onSave.progress.mockReturnValue(saving.promise);
+            const controller = new Controller(options);
+            const stepPassed = vi.fn();
+            vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
+            const passed = controller.passStep('createSprint').then(stepPassed);
+
+            try {
+                await vi.runAllTimersAsync();
+                expect(options.onSave.progress).toHaveBeenCalledTimes(1);
+                expect(stepPassed).toHaveBeenCalledTimes(1);
+            } finally {
+                saving.resolve();
+                vi.useRealTimers();
+                await passed;
+            }
+        });
+
+        it('rejects explicit action completion when its shared step save fails', async () => {
+            const options = getOptions();
+            options.dateNow = () => NOW_DATE;
+            options.config.presets.createProject.steps[1].targetAction = 'sprintCreated';
+            const error = new Error('shared save failed');
+            options.onSave.progress.mockRejectedValueOnce(error);
+            const targetActionCompleted = vi.fn();
+            const controller = new Controller({...options, hooks: {targetActionCompleted}});
+            options.logger.logger.error.mockClear();
+            await controller.stepElementReached({
+                stepSlug: 'createSprint',
+                element: getAnchorElement(),
+            });
+
+            await expect(controller.completeAction('sprintCreated')).rejects.toBe(error);
+            expect(options.onSave.progress).toHaveBeenCalledExactlyOnceWith({
+                presetPassedSteps: {createProject: ['openBoard', 'createSprint']},
+                finishedPresets: [],
+                completedActions: ['sprintCreated'],
+            });
+            expect(options.logger.logger.error).toHaveBeenCalledExactlyOnceWith(
+                'Failed to save onboarding progress',
+                error,
+            );
+            expect(controller.hasCompletedAction('sprintCreated')).toBe(false);
+            expect(targetActionCompleted).not.toHaveBeenCalled();
+        });
     });
 });
 
@@ -720,6 +793,7 @@ it('resetToDefaultState -> hidden and empty ', async function () {
         progress: {
             finishedPresets: [],
             presetPassedSteps: {},
+            completedActions: [],
         },
     });
 });
