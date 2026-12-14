@@ -426,18 +426,26 @@ Semantics:
 
 ### Target actions
 
-Set `targetAction: 'exportReport'` on any step that teaches the user to export a report. Several steps can share an action ID. Call `controller.completeAction` after the export succeeds, even when onboarding is disabled. If a matching hint is visible, its step passes immediately and the `stepPass` event includes `source: 'targetAction'` and `actionId`. A Next button that calls `passStep` completes only the step.
+Set `targetAction: 'exportReport'` on any step that teaches the user to export a report. Several steps can share an action ID. In a React component, use `useTargetAction` to bind the ID and call `completeAction()` after the export succeeds. Outside React, call `controller.completeAction('exportReport')` directly. Actions are recorded even when onboarding is disabled. If a matching hint is visible, its step passes immediately and the `stepPass` event includes `source: 'targetAction'` and `actionId`. A Next button that calls `passStep` completes only the step.
 
-```ts
-const {controller} = createOnboarding(onboardingOptions);
+```tsx
+const {controller, useTargetAction} = createOnboarding(onboardingOptions);
 
-async function handleExport() {
-    await exportReport();
-    await controller.completeAction('exportReport');
+function ExportButton() {
+    const {completeAction} = useTargetAction('exportReport');
+
+    async function handleExport() {
+        await exportReport();
+        await completeAction();
+    }
+
+    return <button onClick={handleExport}>Export report</button>;
 }
 ```
 
 The optional `ProgressState.completedActions` array stores completed action IDs alongside step and preset progress. The controller restores the snapshot from `progressState` or `getProgressState` and passes updated snapshots to `onSave.progress`. A snapshot that omits `completedActions` starts with no recorded actions.
+
+`resetToDefaultState()` clears action history along with the other progress and can run before the first load. Resetting a single preset keeps actions available to other presets.
 
 If progress loads asynchronously, await `controller.loadProgress()` before evaluating synchronous promo conditions. This loads the saved progress without starting onboarding.
 

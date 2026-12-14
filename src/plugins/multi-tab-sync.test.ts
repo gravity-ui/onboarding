@@ -1,5 +1,6 @@
 import {getAnchorElement, getOptions} from '../tests/utils';
 import {Controller} from '../controller';
+import {createControlledPromise} from '../debounce';
 import {MultiTabSyncPlugin} from './multi-tab-sync';
 
 beforeEach(() => {
@@ -177,6 +178,62 @@ describe('close hint sync', function () {
 });
 
 describe('state sync', function () {
+    it.each([
+        {change: 'wizard update', shouldComplete: true},
+        {change: 'full reset', shouldComplete: false},
+    ])('receives a $change while saving an action', async ({change, shouldComplete}) => {
+        const options = getOptions({}, {completedActions: []});
+        options.dateNow = () => new Date(0);
+        const senderPlugin = new MultiTabSyncPlugin({__unstable_enableStateSync: true});
+        const receiverPlugin = new MultiTabSyncPlugin({__unstable_enableStateSync: true});
+        const sender = new Controller({...options, plugins: [senderPlugin]});
+        const saving = createControlledPromise();
+        const release = createControlledPromise();
+        const targetActionCompleted = vi.fn();
+        const receiver = new Controller({
+            ...options,
+            plugins: [receiverPlugin],
+            hooks: {targetActionCompleted},
+            onSave: {
+                ...options.onSave,
+                progress: () => {
+                    saving.resolve();
+                    return release.promise;
+                },
+            },
+        });
+
+        await Promise.all([sender.loadProgress(), receiver.loadProgress()]);
+        const completion = receiver.completeAction('exportReport');
+        await saving.promise;
+
+        const storage = vi.spyOn(Storage.prototype, 'setItem');
+        try {
+            if (change === 'full reset') {
+                await sender.resetToDefaultState();
+            } else {
+                await sender.setWizardState('collapsed');
+            }
+            const messages = storage.mock.calls.filter(
+                ([key]) => key === senderPlugin.options.changeStateLSKey,
+            );
+            expect(messages.length).toBeGreaterThan(0);
+            for (const [key, newValue] of messages) {
+                receiverPlugin.handleLSEvent(new StorageEvent('storage', {key, newValue}));
+            }
+        } finally {
+            storage.mockRestore();
+            release.resolve();
+            await completion;
+        }
+
+        expect(receiver.hasCompletedAction('exportReport')).toBe(shouldComplete);
+        expect(receiver.getPersistedState().progress?.completedActions).toEqual(
+            shouldComplete ? ['exportReport'] : [],
+        );
+        expect(targetActionCompleted).toHaveBeenCalledTimes(shouldComplete ? 1 : 0);
+    });
+
     describe('send event', function () {
         it('state changed -> change ls', async function () {
             const options = getOptions();
