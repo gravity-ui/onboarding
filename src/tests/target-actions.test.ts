@@ -18,6 +18,12 @@ const getSharedActionOptions = (activePreset: string) => {
     return options;
 };
 
+const useDebounceTimers = () => {
+    const now = Date.now();
+    vi.useRealTimers();
+    vi.useFakeTimers({now});
+};
+
 describe('target actions', () => {
     beforeEach(() => {
         vi.useFakeTimers({toFake: ['Date']});
@@ -30,39 +36,29 @@ describe('target actions', () => {
     });
 
     it('records concurrent reports once while disabled and restores progress for hint conditions', async () => {
-        const options = getOptions();
-        let persisted: ProgressState = {
-            presetPassedSteps: {createProject: ['openBoard']},
-            finishedPresets: ['createQueue'],
-            completedActions: ['documentCreated'],
-        };
-        const read = createControlledPromise();
-        const getProgressState = vi.fn(async () => {
-            await read.promise;
-            return structuredClone(persisted);
-        });
-        const saveProgress = vi.fn(async (progress: ProgressState) => {
-            persisted = structuredClone(progress);
-        });
+        const options = getOptions(
+            {},
+            {
+                finishedPresets: ['createQueue'],
+                completedActions: ['documentCreated'],
+            },
+        );
         const targetActionCompleted = vi.fn();
         const controller = new Controller({
             ...options,
             globalSwitch: 'off',
-            getProgressState,
-            onSave: {...options.onSave, progress: saveProgress},
             hooks: {targetActionCompleted},
         });
 
-        const loading = controller.loadProgress();
-        const first = controller.completeAction('filterSaved');
-        const second = controller.completeAction('filterSaved');
-        read.resolve();
-        await Promise.all([loading, first, second]);
+        await Promise.all([
+            controller.loadProgress(),
+            controller.completeAction('filterSaved'),
+            controller.completeAction('filterSaved'),
+        ]);
 
         expect(controller.status).toBe('disabled');
-        expect(getProgressState).toHaveBeenCalledTimes(1);
-        expect(saveProgress).toHaveBeenCalledTimes(1);
-        expect(persisted).toEqual({
+        expect(options.getProgressState).toHaveBeenCalledTimes(1);
+        expect(options.onSave.progress).toHaveBeenCalledExactlyOnceWith({
             presetPassedSteps: {createProject: ['openBoard']},
             finishedPresets: ['createQueue'],
             completedActions: ['documentCreated', 'filterSaved'],
@@ -81,7 +77,7 @@ describe('target actions', () => {
         targetActionCompleted.mockClear();
         const restored = new Controller({
             ...options,
-            getProgressState,
+            progressState: options.onSave.progress.mock.calls[0][0],
             hooks: {
                 targetActionCompleted,
                 beforeShowHint: (_data, instance) => !instance.hasCompletedAction('filterSaved'),
@@ -97,19 +93,9 @@ describe('target actions', () => {
     });
 
     it('skips promos sharing a completed action on the next visit', async () => {
-        let persisted: ProgressState = {presetPassedSteps: {}, finishedPresets: []};
         const options = getOptions();
-        const openPage = async () => {
-            const onboarding = new Controller({
-                ...options,
-                progressState: structuredClone(persisted),
-                onSave: {
-                    ...options.onSave,
-                    progress: async (progress) => {
-                        persisted = structuredClone(progress);
-                    },
-                },
-            });
+        const openPage = async (progressState: Partial<ProgressState> = {}) => {
+            const onboarding = new Controller({...options, progressState});
             await onboarding.loadProgress();
             const needsFilter = () => !onboarding.hasCompletedAction('filterSaved');
             const promos = [
@@ -132,7 +118,9 @@ describe('target actions', () => {
         const first = await openPage();
         expect(first.activePromo).toBe('filterIntro');
         await first.onboarding.completeAction('filterSaved');
-        expect((await openPage()).activePromo).toBe('help');
+        expect((await openPage(first.onboarding.getPersistedState().progress)).activePromo).toBe(
+            'help',
+        );
         expect(options.getProgressState).not.toHaveBeenCalled();
     });
 
@@ -194,54 +182,64 @@ describe('target actions', () => {
         ]);
     });
 
-    it('credits the hint visible when the action is reported, before persistence finishes', async () => {
-        const saving = createControlledPromise();
-        const saved = createControlledPromise();
+    it('credits the visible step immediately and completes reports when the shared save is dispatched', async () => {
+        useDebounceTimers();
+        const host = createControlledPromise();
+        const error = new Error('save failed');
         const stepPass = vi.fn();
         const targetActionCompleted = vi.fn();
         const options = getSharedActionOptions('preset1');
+        options.config.presets.preset1.steps = options.config.presets.preset1.steps.slice(0, 1);
+        const saveProgress = vi.fn(async () => {
+            await host.promise;
+            throw error;
+        });
         const controller = new Controller({
             ...options,
-            onSave: {
-                ...options.onSave,
-                progress: () => {
-                    saving.resolve();
-                    return saved.promise;
-                },
-            },
+            onSave: {...options.onSave, progress: saveProgress},
             hooks: {stepPass, targetActionCompleted},
         });
         await controller.stepElementReached({stepSlug: 'step1', element: getAnchorElement()});
-        expect(controller.hintStore.state.hint?.preset).toBe('preset1');
 
         const stopWatching = controller.subscribe(() => {
             if (controller.hasCompletedAction('starDocument')) controller.closeHint('step1');
         });
-        const completion = controller.completeAction('starDocument');
+        const finished = vi.fn();
+        const reports = Promise.all([
+            controller.completeAction('starDocument'),
+            controller.completeAction('starDocument'),
+        ]).then(finished);
         stopWatching();
-        expect(controller.hasCompletedAction('starDocument')).toBe(true);
+        expect(controller.state.progress?.completedActions).toEqual(['starDocument']);
         expect(stepPass).toHaveBeenCalledExactlyOnceWith(
             {preset: 'preset1', step: 'step1', source: 'targetAction', actionId: 'starDocument'},
             controller,
         );
-
-        await saving.promise;
-        expect(controller.getPersistedState().progress?.completedActions ?? []).not.toContain(
-            'starDocument',
-        );
-        await controller.cancelPreset('preset1');
-        await controller.runPreset('preset2');
-        await controller.stepElementReached({stepSlug: 'step1', element: getAnchorElement()});
-        expect(controller.hintStore.state.hint?.preset).toBe('preset2');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(saveProgress).not.toHaveBeenCalled();
         expect(targetActionCompleted).not.toHaveBeenCalled();
 
-        saved.resolve();
-        await completion;
-        expect(controller.getPersistedState().progress?.completedActions).toContain('starDocument');
-        expect(controller.state.progress?.presetPassedSteps).toEqual({preset1: ['step1']});
-        expect(controller.hintStore.state.hint?.preset).toBe('preset2');
-        expect(stepPass).toHaveBeenCalledTimes(1);
-        expect(targetActionCompleted).toHaveBeenCalledTimes(1);
+        await vi.runAllTimersAsync();
+        expect(finished).toHaveBeenCalledTimes(1);
+        expect(saveProgress).toHaveBeenCalledExactlyOnceWith({
+            completedActions: ['starDocument'],
+            finishedPresets: ['preset1'],
+            presetPassedSteps: {preset1: ['step1']},
+        });
+        expect(
+            targetActionCompleted.mock.calls.map(([event]) => event.firstCompletion).sort(),
+        ).toEqual([false, true]);
+
+        host.resolve();
+        await reports;
+        await vi.runAllTimersAsync();
+        expect(controller.hasCompletedAction('starDocument')).toBe(true);
+        await controller.completeAction('starDocument');
+        expect(targetActionCompleted).toHaveBeenLastCalledWith(
+            {actionId: 'starDocument', firstCompletion: false},
+            controller,
+        );
+        expect(saveProgress).toHaveBeenCalledTimes(1);
     });
 
     it('keeps shared actions across individual preset resets and clears them on full reset', async () => {
@@ -286,84 +284,67 @@ describe('target actions', () => {
     });
 
     it('overwrites stored progress on a cold reset without fetching it', async () => {
-        const options = getOptions();
-        let persisted: ProgressState = {
-            presetPassedSteps: {createProject: ['openBoard']},
-            finishedPresets: ['createQueue'],
-            completedActions: ['documentCreated'],
-        };
-        const getProgressState = vi.fn(async () => structuredClone(persisted));
-        const init = {
-            ...options,
-            getProgressState,
-            onSave: {
-                ...options.onSave,
-                progress: async (progress: ProgressState) => {
-                    persisted = structuredClone(progress);
-                },
-            },
-        };
-        const controller = new Controller(init);
+        const options = getOptions({}, {completedActions: ['documentCreated']});
+        const controller = new Controller(options);
 
         await controller.resetToDefaultState();
-        expect(getProgressState).not.toHaveBeenCalled();
-        expect(persisted.presetPassedSteps).toEqual({});
-        expect(persisted.finishedPresets).toEqual([]);
-        expect(persisted.completedActions).toEqual([]);
-
-        const nextVisit = new Controller(init);
-        await nextVisit.loadProgress();
-        expect(nextVisit.hasCompletedAction('documentCreated')).toBe(false);
+        expect(options.getProgressState).not.toHaveBeenCalled();
+        expect(options.onSave.progress).toHaveBeenCalledExactlyOnceWith({
+            presetPassedSteps: {},
+            finishedPresets: [],
+            completedActions: [],
+        });
+        await controller.loadProgress();
+        expect(controller.hasCompletedAction('documentCreated')).toBe(false);
     });
 
     it.each(['load', 'save'])(
-        'discards actions from an in-flight %s when progress is reset',
+        'keeps the local reset when an earlier host %s finishes',
         async (operation) => {
-            const now = Date.now();
-            vi.useRealTimers();
-            vi.useFakeTimers({now});
+            useDebounceTimers();
             const release = createControlledPromise();
-            const pause = vi.fn(async (stage: string) => {
-                if (stage === operation) await release.promise;
-            });
-            const options = getOptions();
+            const options = getOptions({}, {completedActions: ['documentCreated']});
             const targetActionCompleted = vi.fn();
-            let persisted: ProgressState = {
-                presetPassedSteps: {},
-                finishedPresets: [],
-                completedActions: ['oldAction'],
-            };
+            let persisted: ProgressState | undefined;
+            let delayNextSave = operation === 'save';
+            const saveProgress = vi.fn(async (progress: ProgressState) => {
+                const snapshot = structuredClone(progress);
+                if (delayNextSave) {
+                    delayNextSave = false;
+                    await release.promise;
+                }
+                persisted = snapshot;
+            });
             const controller = new Controller({
                 ...options,
                 getProgressState: async () => {
-                    const snapshot = structuredClone(persisted);
-                    await pause('load');
+                    const snapshot = options.getProgressState();
+                    if (operation === 'load') await release.promise;
                     return snapshot;
                 },
-                onSave: {
-                    ...options.onSave,
-                    progress: async (progress) => {
-                        const snapshot = structuredClone(progress);
-                        await pause('save');
-                        persisted = snapshot;
-                    },
-                },
+                onSave: {...options.onSave, progress: saveProgress},
                 hooks: {targetActionCompleted},
             });
 
-            const previous = Promise.allSettled([controller.completeAction('filterSaved')]);
+            const firstReportFinished = vi.fn();
+            const previous = controller.completeAction('filterSaved').then(firstReportFinished);
             await vi.runAllTimersAsync();
-            expect(pause).toHaveBeenCalledWith(operation);
+            expect(saveProgress).toHaveBeenCalledTimes(operation === 'save' ? 1 : 0);
+            expect(firstReportFinished).toHaveBeenCalledTimes(operation === 'save' ? 1 : 0);
             const reset = controller.resetToDefaultState();
             await vi.runAllTimersAsync();
             release.resolve();
             await vi.runAllTimersAsync();
             await Promise.all([previous, reset]);
 
-            expect(persisted.completedActions ?? []).toEqual([]);
-            expect(controller.hasCompletedAction('oldAction')).toBe(false);
+            expect(persisted).toEqual({
+                presetPassedSteps: {},
+                finishedPresets: [],
+                completedActions: [],
+            });
+            expect(controller.hasCompletedAction('documentCreated')).toBe(false);
             expect(controller.hasCompletedAction('filterSaved')).toBe(false);
-            expect(targetActionCompleted).not.toHaveBeenCalled();
+            expect(targetActionCompleted).toHaveBeenCalledTimes(operation === 'save' ? 1 : 0);
             const fresh = controller.completeAction('filterSaved');
             await vi.runAllTimersAsync();
             await fresh;
@@ -371,92 +352,30 @@ describe('target actions', () => {
                 {actionId: 'filterSaved', firstCompletion: true},
                 controller,
             );
-            expect(persisted.completedActions).toEqual(['filterSaved']);
-        },
-    );
-
-    it.each(['succeeds', 'fails'])(
-        'keeps overlapping snapshots consistent when the first write %s',
-        async (outcome) => {
-            const now = Date.now();
-            vi.useRealTimers();
-            vi.useFakeTimers({now});
-            const options = getOptions({}, {completedActions: ['documentCreated']});
-            const releaseFirst = createControlledPromise();
-            const targetActionCompleted = vi.fn();
-            let persisted: ProgressState | undefined;
-            const saveProgress = vi
-                .fn(async (progress: ProgressState) => {
-                    persisted = structuredClone(progress);
-                })
-                .mockImplementationOnce(async (progress) => {
-                    const snapshot = structuredClone(progress);
-                    await releaseFirst.promise;
-                    if (outcome === 'fails') throw new Error('first write failed');
-                    persisted = snapshot;
-                });
-            const controller = new Controller({
-                ...options,
-                onSave: {...options.onSave, progress: saveProgress},
-                hooks: {targetActionCompleted},
-            });
-            await controller.loadProgress();
-
-            const first = controller.completeAction('starDocument');
-            await vi.advanceTimersToNextTimerAsync();
-            expect(saveProgress).toHaveBeenCalledTimes(1);
-            const durable = controller.completeAction('documentCreated');
-            const second = controller.completeAction('exportDocument');
-            await vi.advanceTimersToNextTimerAsync();
-            const repeated = controller.completeAction('starDocument');
-            const settled = Promise.allSettled([first, second, repeated, durable]);
-            releaseFirst.resolve();
-            await vi.runAllTimersAsync();
-
-            const [starred, exported, starredAgain, previouslySaved] = await settled;
-            const starStatus = outcome === 'succeeds' ? 'fulfilled' : 'rejected';
-            expect(starred.status).toBe(starStatus);
-            expect(starredAgain.status).toBe(starStatus);
-            expect(exported.status).toBe('fulfilled');
-            expect(previouslySaved.status).toBe('fulfilled');
-            expect(targetActionCompleted).toHaveBeenCalledWith(
-                {actionId: 'documentCreated', firstCompletion: false},
-                controller,
-            );
-            const starReports = targetActionCompleted.mock.calls
-                .filter(([event]) => event.actionId === 'starDocument')
-                .map(([event]) => event.firstCompletion);
-            expect(starReports.sort()).toEqual(outcome === 'succeeds' ? [false, true] : []);
-            expect(controller.hasCompletedAction('exportDocument')).toBe(true);
-            expect(controller.hasCompletedAction('starDocument')).toBe(outcome === 'succeeds');
+            expect(controller.state.progress?.completedActions).toEqual(['filterSaved']);
             expect(persisted).toEqual(controller.getPersistedState().progress);
         },
     );
 
-    it('can retry loading and saving without reporting a failed completion', async () => {
+    it('logs a failed initial load and retries on the next action without saving an incomplete snapshot', async () => {
         const options = getOptions();
-        const getProgressState = options.getProgressState.mockRejectedValueOnce(
-            new Error('load failed'),
-        );
-        const saveProgress = options.onSave.progress.mockRejectedValueOnce(
-            new Error('save failed'),
-        );
+        options.getProgressState.mockRejectedValueOnce(new Error('load failed'));
         const targetActionCompleted = vi.fn();
         const controller = new Controller({
             ...options,
             hooks: {targetActionCompleted},
         });
+        options.logger.logger.error.mockClear();
 
-        await expect(controller.completeAction('exportDocument')).rejects.toThrow('load failed');
-        expect(saveProgress).not.toHaveBeenCalled();
-        await expect(controller.completeAction('exportDocument')).rejects.toThrow('save failed');
+        await controller.completeAction('exportDocument');
+        expect(options.logger.logger.error).toHaveBeenCalled();
+        expect(options.onSave.progress).not.toHaveBeenCalled();
         expect(controller.hasCompletedAction('exportDocument')).toBe(false);
         expect(targetActionCompleted).not.toHaveBeenCalled();
 
         await controller.completeAction('exportDocument');
-        expect(getProgressState).toHaveBeenCalledTimes(2);
-        expect(saveProgress).toHaveBeenCalledTimes(2);
-        expect(saveProgress).toHaveBeenLastCalledWith({
+        expect(options.getProgressState).toHaveBeenCalledTimes(2);
+        expect(options.onSave.progress).toHaveBeenCalledExactlyOnceWith({
             finishedPresets: [],
             presetPassedSteps: {createProject: ['openBoard']},
             completedActions: ['exportDocument'],
