@@ -79,12 +79,26 @@ export function createOnboarding<T extends InitOptions<any, any, any>>(options: 
     // @ts-ignore
     controllerRef = controller;
 
+    const {
+        useWizard,
+        useOnboardingPresets,
+        useOnboardingStep,
+        useOnboardingHint,
+        useOnboardingStepBySelector,
+        useTargetAction,
+    } = getHooks(controller);
+
     const presetsNames = Object.keys(
         controller.options.config.presets,
     ) as unknown as keyof typeof controller.options.config.presets;
 
     return {
-        ...getHooks(controller),
+        useOnboardingStep,
+        useOnboardingStepBySelector,
+        useOnboardingPresets,
+        useOnboardingHint,
+        useWizard,
+        useTargetAction,
         controller,
         presetsNames,
     };

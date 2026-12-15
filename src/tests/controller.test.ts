@@ -288,7 +288,7 @@ describe('store api', function () {
             }
         });
 
-        it('rejects explicit action completion when its shared step save fails', async () => {
+        it('keeps the action and step in memory when their shared save fails', async () => {
             const options = getOptions();
             options.dateNow = () => NOW_DATE;
             options.config.presets.createProject.steps[1].targetAction = 'sprintCreated';
@@ -302,7 +302,7 @@ describe('store api', function () {
                 element: getAnchorElement(),
             });
 
-            await expect(controller.completeAction('sprintCreated')).rejects.toBe(error);
+            await expect(controller.completeAction('sprintCreated')).resolves.toBeUndefined();
             expect(options.onSave.progress).toHaveBeenCalledExactlyOnceWith({
                 presetPassedSteps: {createProject: ['openBoard', 'createSprint']},
                 finishedPresets: [],
@@ -312,8 +312,11 @@ describe('store api', function () {
                 'Failed to save onboarding progress',
                 error,
             );
-            expect(controller.hasCompletedAction('sprintCreated')).toBe(false);
-            expect(targetActionCompleted).not.toHaveBeenCalled();
+            expect(controller.hasCompletedAction('sprintCreated')).toBe(true);
+            expect(targetActionCompleted).toHaveBeenCalledExactlyOnceWith(
+                {actionId: 'sprintCreated', firstCompletion: true},
+                controller,
+            );
         });
     });
 });

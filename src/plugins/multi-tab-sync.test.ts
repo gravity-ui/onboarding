@@ -181,7 +181,7 @@ describe('state sync', function () {
     it.each([
         {change: 'wizard update', shouldComplete: true},
         {change: 'full reset', shouldComplete: false},
-    ])('receives a $change while saving an action', async ({change, shouldComplete}) => {
+    ])('receives a $change after dispatching an action save', async ({change, shouldComplete}) => {
         const options = getOptions({}, {completedActions: []});
         options.dateNow = () => new Date(0);
         const senderPlugin = new MultiTabSyncPlugin({__unstable_enableStateSync: true});
@@ -206,6 +206,8 @@ describe('state sync', function () {
         await Promise.all([sender.loadProgress(), receiver.loadProgress()]);
         const completion = receiver.completeAction('exportReport');
         await saving.promise;
+        await completion;
+        expect(targetActionCompleted).toHaveBeenCalledTimes(1);
 
         const storage = vi.spyOn(Storage.prototype, 'setItem');
         try {
@@ -224,14 +226,13 @@ describe('state sync', function () {
         } finally {
             storage.mockRestore();
             release.resolve();
-            await completion;
         }
 
         expect(receiver.hasCompletedAction('exportReport')).toBe(shouldComplete);
         expect(receiver.getPersistedState().progress?.completedActions).toEqual(
             shouldComplete ? ['exportReport'] : [],
         );
-        expect(targetActionCompleted).toHaveBeenCalledTimes(shouldComplete ? 1 : 0);
+        expect(targetActionCompleted).toHaveBeenCalledTimes(1);
     });
 
     describe('send event', function () {

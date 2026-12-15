@@ -458,7 +458,9 @@ const exportPromo = {
 };
 ```
 
-Subscribe to `targetActionCompleted` to receive `{actionId, firstCompletion}` for each successful report. Concurrent reports of the same new ID share a save. If saving fails, `completeAction` rejects and the application can retry. `firstCompletion` is true when the controller records a previously unseen ID. Loading saved IDs restores their completion state silently.
+Once progress is loaded, `completeAction` immediately adds a new ID to `completedActions` and schedules the usual debounced progress save. Its promise resolves after the save is dispatched, while the host may still be writing the snapshot. If the host save fails, the ID stays in memory. Reporting the same ID again skips the action write.
+
+Subscribe to `targetActionCompleted` to receive `{actionId, firstCompletion}` for each report. `firstCompletion` is true for the first local registration of a previously unseen ID. Loading saved IDs restores their completion state silently.
 
 ## Events
 
