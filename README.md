@@ -424,15 +424,53 @@ Semantics:
 - If the loaded body's step slugs diverge from the stub's declared steps, an error is logged — routing follows the stub before the load and the body after it.
 - **Failure semantics differ from `asyncPresets**: a failed lazy loader is retried on the next triggering call** — the rejection is not cached, so a transient offline period or a stale chunk URL after a deploy recovers without recreating the controller. Each failure logs an error.
 
+### Target actions
+
+Set `targetAction: 'exportReport'` on any step that teaches the user to export a report. Several steps can share an action ID. In a React component, use `useTargetAction` to bind the ID and call `completeAction()` after the export succeeds. Outside React, call `controller.completeAction('exportReport')` directly. Actions are recorded even when onboarding is disabled. If a matching hint is visible, its step passes immediately and the `stepPass` event includes `source: 'targetAction'` and `actionId`. A Next button that calls `passStep` completes only the step.
+
+```tsx
+const {controller, useTargetAction} = createOnboarding(onboardingOptions);
+
+function ExportButton() {
+    const {completeAction} = useTargetAction('exportReport');
+
+    async function handleExport() {
+        await exportReport();
+        await completeAction();
+    }
+
+    return <button onClick={handleExport}>Export report</button>;
+}
+```
+
+The optional `ProgressState.completedActions` array stores completed action IDs alongside step and preset progress. The controller restores the snapshot from `progressState` or `getProgressState` and passes updated snapshots to `onSave.progress`. A snapshot that omits `completedActions` starts with no recorded actions.
+
+`resetToDefaultState()` clears action history along with the other progress and can run before the first load. Resetting a single preset keeps actions available to other presets.
+
+If progress loads asynchronously, await `controller.loadProgress()` before evaluating synchronous promo conditions. This loads the saved progress without starting onboarding.
+
+```ts
+await controller.loadProgress();
+
+const exportPromo = {
+    slug: 'exportGuide',
+    conditions: [() => !controller.hasCompletedAction('exportReport')],
+};
+```
+
+Once progress is loaded, `completeAction` immediately adds a new ID to `completedActions` and schedules the usual debounced progress save. Its promise resolves after the save is dispatched, while the host may still be writing the snapshot. If the host save fails, the ID stays in memory. Reporting the same ID again skips the action write.
+
+Subscribe to `targetActionCompleted` to receive `{actionId, firstCompletion}` for each report. `firstCompletion` is true for the first local registration of a previously unseen ID. Loading saved IDs restores their completion state silently.
+
 ## Events
 
-You can use event system. Available events: `showHint`, `stepPass`, `addPreset`, `beforeRunPreset`, `runPreset`, `finishPreset`, `cancelPreset`, `beforeSuggestPreset`, `stepElementReached`, `beforeShowHint`, `stateChange`, `hintDataChanged`, `closeHint`, `init`, `wizardStateChange`
+You can use event system. Available events: `showHint`, `stepPass`, `targetActionCompleted`, `addPreset`, `beforeRunPreset`, `runPreset`, `finishPreset`, `cancelPreset`, `beforeSuggestPreset`, `stepElementReached`, `beforeShowHint`, `stateChange`, `hintDataChanged`, `closeHint`, `init`, `wizardStateChange`
 
 ```typescript jsx
 controller.events.subscribe('beforeShowHint', callback);
 ```
 
-Callbacks can be async. Some events can cancel target action: `stepElementReached`, `beforeShowHint`, `beforeSuggestPreset`
+Callbacks can be async. Returning `false` from `stepElementReached`, `beforeShowHint` or `beforeSuggestPreset` cancels the corresponding onboarding operation.
 
 ```typescript jsx
 controller.events.subscribe('stepElementReached', async () => {

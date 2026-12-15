@@ -85,6 +85,7 @@ export function createOnboarding<T extends InitOptions<any, any, any>>(options: 
         useOnboardingStep,
         useOnboardingHint,
         useOnboardingStepBySelector,
+        useTargetAction,
     } = getHooks(controller);
 
     const presetsNames = Object.keys(
@@ -97,6 +98,7 @@ export function createOnboarding<T extends InitOptions<any, any, any>>(options: 
         useOnboardingPresets,
         useOnboardingHint,
         useWizard,
+        useTargetAction,
         controller,
         presetsNames,
     };

@@ -30,6 +30,12 @@ function hasTemporaryPersistence<HintParams, Steps extends string>(
     return preset?.type !== 'combined' && preset?.persistence === 'temporary';
 }
 
+function withCompletedActions(progress: ProgressState, incoming?: string[]): ProgressState {
+    const known = progress.completedActions ?? [];
+    if (!incoming?.some((id) => !known.includes(id))) return progress;
+    return {...progress, completedActions: [...new Set([...known, ...incoming])]};
+}
+
 let instanceCounter = 0;
 
 const defaultLoggerOptions = {
@@ -87,6 +93,9 @@ export class Controller<HintParams, Presets extends string, Steps extends string
 
     private presetsLoadingPromise: Promise<void> | undefined;
     private presetLoadingPromises = new Map<string, Promise<void>>();
+    private progressReady = false;
+    private progressResetVersion = 0;
+    private pendingProgressSave?: Promise<void>;
 
     constructor(
         options: InitOptions<HintParams, Presets, Steps>,
@@ -147,10 +156,13 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             this.options.onSave.state(this.state.base);
         }, 100);
 
+        let previousSave = Promise.resolve();
         this.saveProgressState = createDebounceHandler(() => {
             this.progressLoadedGuard();
-
-            this.options.onSave.progress(this.state.progress);
+            const snapshot = this.getPersistedProgress(this.state.progress);
+            previousSave = previousSave
+                .then(() => this.options.onSave.progress(snapshot))
+                .catch((error) => this.logger.error('Failed to save onboarding progress', error));
         }, 100);
 
         this.events.emit('init', {});
@@ -193,6 +205,30 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         };
     };
 
+    loadProgress = () => this.ensureProgressLoaded(false);
+
+    hasCompletedAction = (actionId: string) =>
+        (this.state.progress ?? this.options.progressState)?.completedActions?.includes(actionId) ??
+        false;
+
+    completeAction = async (actionId: string) => {
+        const {hint} = this.hintStore.state;
+        const matchesVisibleStep =
+            hint?.step.targetAction === actionId &&
+            this.hintStore.state.open &&
+            this.state.base.enabled &&
+            this.state.base.activePresets.includes(hint.preset);
+
+        try {
+            await Promise.all([
+                this.recordAction(actionId),
+                matchesVisibleStep && this.passPresetStep(hint.preset, hint.step.slug, hint),
+            ]);
+        } catch (error) {
+            this.logger.error('Failed to complete target action', error);
+        }
+    };
+
     passStep = async (stepSlug: Steps) => {
         if (this.status === 'disabled') {
             return;
@@ -224,36 +260,7 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             }
         }
 
-        const temporary = this.isTemporaryPreset(preset);
-        if (temporary && !this.state.base.activePresets.includes(preset)) {
-            return;
-        }
-
-        const step = this.getStepBySlugAndPreset(stepSlug, preset);
-        if (step?.passRestriction === 'afterPrevious') {
-            const nextStepSlug = this.findNextStepForPreset(preset);
-            if (nextStepSlug !== stepSlug) {
-                this.logger.debug(
-                    'Pass restriction passAvailable=afterPrevious for step',
-                    stepSlug,
-                );
-                return;
-            }
-        }
-
-        await this.savePassedStepData(preset, stepSlug, () => {
-            step?.hooks?.onStepPass?.();
-            this.events.emit('stepPass', {preset, step: stepSlug});
-
-            if (
-                step?.passMode !== 'onShowHint' &&
-                (!temporary || this.hintStore.state.hint?.preset === preset)
-            ) {
-                this.logger.debug('Close hint on step', stepSlug);
-                this.closeHintByUser(undefined, 'stepPassed');
-                this.checkReachedHints();
-            }
-        });
+        await this.passPresetStep(preset, stepSlug);
     };
 
     setWizardState = async (state: BaseState['wizardState']) => {
@@ -457,28 +464,10 @@ export class Controller<HintParams, Presets extends string, Steps extends string
     }
 
     applyPersistedState(state: OnboardingState) {
-        const hydrated = this.getPersistedState(state);
-        for (const field of presetLists) {
-            hydrated.base[field].push(
-                ...this.state.base[field].filter((preset) => this.isTemporaryPreset(preset)),
-            );
+        if (state.progress?.completedActions?.length === 0) {
+            this.markProgressReset();
         }
-
-        if (this.state.progress) {
-            if (hydrated.progress) {
-                for (const [preset, steps] of Object.entries(
-                    this.state.progress.presetPassedSteps,
-                )) {
-                    if (this.isTemporaryPreset(preset))
-                        hydrated.progress.presetPassedSteps[preset] = steps;
-                }
-            } else {
-                hydrated.progress = this.state.progress;
-            }
-        }
-
-        this.state = hydrated;
-        this.emitStateChange();
+        this.restoreState(state);
     }
 
     subscribe = (listener: Listener) => {
@@ -773,31 +762,22 @@ export class Controller<HintParams, Presets extends string, Steps extends string
     };
 
     async ensureRunning() {
-        if (this.status === 'active' || this.status === 'disabled') {
+        if (this.status !== 'idle') {
             return;
         }
 
-        const progressStateFromOptions = this.options.progressState;
-        if (progressStateFromOptions) {
-            this.initProgressState(progressStateFromOptions);
-            return;
-        }
-
-        if (!this.progressLoadingPromise) {
-            this.progressLoadingPromise = this.options.getProgressState();
-        }
-
-        this.logger.debug('Loading onboarding progress data');
         try {
-            this.initProgressState(await this.progressLoadingPromise);
+            await this.ensureProgressLoaded(true);
         } catch {
             this.logger.error('progress data loading error');
         }
     }
 
-    initProgressState(state: Partial<ProgressState>) {
-        this.status = 'active';
-        this.applyPersistedState({
+    initProgressState(state: Partial<ProgressState>, activate = true) {
+        if (activate) this.status = 'active';
+        this.progressReady = true;
+
+        this.restoreState({
             base: this.state.base,
             progress: {...getDefaultProgressState(), ...state},
         });
@@ -814,12 +794,13 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             this.closeHint(undefined, 'interrupted');
         }
 
+        this.markProgressReset();
         this.state = {
             base: this.getPersistedBase(this.fulfillUserBaseState({})),
-            progress: getDefaultProgressState(),
+            progress: {...getDefaultProgressState(), completedActions: []},
         };
 
-        await this.updateBaseState();
+        await this.updateBaseState(true);
         await this.updateProgress();
     }
 
@@ -839,10 +820,13 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         this.hintStore.closeHint(eventSource);
     };
 
-    emitStateChange = () => {
+    emitStateChange = (progressReset = false) => {
         this.state = JSON.parse(JSON.stringify(this.state));
 
-        this.events.emit('stateChange', {state: this.state});
+        this.events.emit('stateChange', {
+            state: this.state,
+            ...(progressReset && {progressReset}),
+        });
     };
 
     checkReachedHints() {
@@ -914,6 +898,64 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         this.presetLoadingPromises.set(slug, loading);
 
         return loading;
+    }
+
+    private restoreState(state: OnboardingState) {
+        const hydrated = this.getPersistedState(state);
+        for (const field of presetLists) {
+            hydrated.base[field].push(
+                ...this.state.base[field].filter((preset) => this.isTemporaryPreset(preset)),
+            );
+        }
+
+        const current = this.state.progress;
+        if (hydrated.progress) {
+            const incoming = hydrated.progress.completedActions;
+            const known = (current ?? this.options.progressState)?.completedActions;
+            if (!incoming && known) {
+                hydrated.progress.completedActions = [...known];
+            } else if (incoming?.length) {
+                hydrated.progress = withCompletedActions(hydrated.progress, known);
+            }
+            for (const [preset, steps] of Object.entries(current?.presetPassedSteps ?? {})) {
+                if (this.isTemporaryPreset(preset))
+                    hydrated.progress.presetPassedSteps[preset] = steps;
+            }
+        } else if (current) {
+            hydrated.progress = current;
+        }
+
+        this.state = hydrated;
+        this.emitStateChange();
+    }
+
+    private markProgressReset() {
+        this.progressReady = true;
+        this.progressResetVersion++;
+        this.pendingProgressSave = undefined;
+    }
+
+    private async ensureProgressLoaded(activate: boolean) {
+        if (!this.progressReady) {
+            let stored = this.options.progressState;
+            if (!stored) {
+                this.progressLoadingPromise ??= this.options.getProgressState().catch((error) => {
+                    this.progressLoadingPromise = undefined;
+                    throw error;
+                });
+                stored = await this.progressLoadingPromise;
+            }
+            if (!this.progressReady) {
+                this.initProgressState(
+                    this.state.progress
+                        ? withCompletedActions(this.state.progress, stored.completedActions)
+                        : stored,
+                    activate,
+                );
+                return;
+            }
+        }
+        if (activate) this.status = 'active';
     }
 
     private getPresetHooks(requested: Presets, resolved: Presets) {
@@ -1102,15 +1144,11 @@ export class Controller<HintParams, Presets extends string, Steps extends string
     }
 
     private getPersistedProgress(progress: ProgressState) {
-        return {
-            ...progress,
-            finishedPresets: [...progress.finishedPresets],
-            presetPassedSteps: Object.fromEntries(
-                Object.entries(progress.presetPassedSteps)
-                    .filter(([preset]) => !this.isTemporaryPreset(preset))
-                    .map(([preset, steps]) => [preset, [...steps]]),
-            ),
-        };
+        const snapshot: ProgressState = JSON.parse(JSON.stringify(progress));
+        for (const preset of Object.keys(snapshot.presetPassedSteps)) {
+            if (this.isTemporaryPreset(preset)) delete snapshot.presetPassedSteps[preset];
+        }
+        return snapshot;
     }
 
     private async cancelResolvedPreset(preset: Presets) {
@@ -1244,6 +1282,72 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         return this.state.progress?.presetPassedSteps[preset] ?? [];
     }
 
+    private async recordAction(actionId: string) {
+        const resetVersion = this.progressResetVersion;
+        if (!this.progressReady) await this.loadProgress();
+        if (resetVersion !== this.progressResetVersion) return;
+        this.progressLoadedGuard();
+
+        const firstCompletion = !this.hasCompletedAction(actionId);
+        if (firstCompletion) {
+            const actions = this.state.progress.completedActions ?? [];
+            this.state.progress.completedActions = [...actions, actionId];
+            await this.updateProgress();
+        } else {
+            await this.pendingProgressSave;
+        }
+
+        if (resetVersion === this.progressResetVersion) {
+            this.events
+                .emit('targetActionCompleted', {actionId, firstCompletion})
+                .catch((error) => this.logger.error('Target action listener failed', error));
+        }
+    }
+
+    private async passPresetStep(
+        preset: Presets,
+        stepSlug: Steps,
+        targetHint?: HintStore<HintParams, Presets, Steps>['state']['hint'],
+    ) {
+        const temporary = this.isTemporaryPreset(preset);
+        if (temporary && !this.state.base.activePresets.includes(preset)) {
+            return;
+        }
+
+        const step = this.getStepBySlugAndPreset(stepSlug, preset);
+        if (step?.passRestriction === 'afterPrevious') {
+            const nextStepSlug = this.findNextStepForPreset(preset);
+            if (nextStepSlug !== stepSlug) {
+                this.logger.debug(
+                    'Pass restriction passAvailable=afterPrevious for step',
+                    stepSlug,
+                );
+                return;
+            }
+        }
+
+        const actionId = targetHint?.step.targetAction;
+        await this.savePassedStepData(preset, stepSlug, () => {
+            step?.hooks?.onStepPass?.();
+            this.events.emit(
+                'stepPass',
+                actionId === undefined
+                    ? {preset, step: stepSlug}
+                    : {preset, step: stepSlug, source: 'targetAction', actionId},
+            );
+
+            if (
+                step?.passMode !== 'onShowHint' &&
+                (!temporary || this.hintStore.state.hint?.preset === preset) &&
+                (!targetHint || this.hintStore.state.hint === targetHint)
+            ) {
+                this.logger.debug('Close hint on step', stepSlug);
+                this.closeHintByUser(undefined, 'stepPassed');
+                this.checkReachedHints();
+            }
+        });
+    }
+
     private async savePassedStepData(preset: Presets, step: Steps, callback?: () => void) {
         this.logger.debug('Save passed step data', preset, step);
 
@@ -1261,43 +1365,41 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         // eslint-disable-next-line callback-return
         callback?.();
 
-        await this.checkAndProcessPresetFinish(preset);
-        await this.updateProgress();
+        if (this.isLastStepPassed(preset)) {
+            await this.finishPreset(preset, false);
+            await Promise.all([this.updateBaseState(), this.updateProgress()]);
+        } else {
+            await this.updateProgress();
+        }
     }
 
-    private async checkAndProcessPresetFinish(presetSlug: Presets) {
-        this.progressLoadedGuard();
+    private isLastStepPassed(presetSlug: Presets) {
         const preset = this.options.config.presets[presetSlug];
 
         if (!preset || preset.type === 'combined') {
-            return;
+            return false;
         }
 
         const lastStepSlug =
             preset.type === 'lazy'
                 ? preset.steps[preset.steps.length - 1]
                 : preset.steps[preset.steps.length - 1].slug;
-        if (!this.getPassedSteps(presetSlug).includes(lastStepSlug)) {
-            return;
-        }
-
-        await this.finishPreset(presetSlug, false);
-        await this.updateBaseState();
+        return this.getPassedSteps(presetSlug).includes(lastStepSlug);
     }
 
-    private async updateProgress() {
+    private updateProgress() {
         this.progressLoadedGuard();
         this.logger.debug('Update progress data', this.state.progress);
 
+        this.pendingProgressSave = Promise.resolve(this.saveProgressState());
         this.emitStateChange();
-
-        await this.saveProgressState();
+        return this.pendingProgressSave;
     }
 
-    private async updateBaseState() {
+    private async updateBaseState(progressReset = false) {
         this.logger.debug('Update onboarding state', this.state.base);
 
-        this.emitStateChange();
+        this.emitStateChange(progressReset);
 
         await this.saveBaseState();
     }
