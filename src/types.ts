@@ -213,7 +213,7 @@ export type EventsMap<
     resetPresetProgress: {presets: Array<string>};
     stepElementReached: {stepData: ReachElementParams<Presets, Steps>};
     beforeShowHint: {stepData: ReachElementParams<Presets, Steps>};
-    stateChange: {state: Controller<any, any, any>['state']; progressReset?: boolean};
+    stateChange: {state: Controller<any, any, any>['state']};
     hintDataChanged: {state: HintState<HintParams, Presets, Steps>};
     closeHint: {
         hint: Pick<ShowHintParams<HintParams, Presets, Steps>, 'preset' | 'step'>;

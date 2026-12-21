@@ -443,7 +443,7 @@ function ExportButton() {
 }
 ```
 
-The optional `ProgressState.completedActions` array stores completed action IDs alongside step and preset progress. The controller restores the snapshot from `progressState` or `getProgressState` and passes updated snapshots to `onSave.progress`. A snapshot that omits `completedActions` starts with no recorded actions.
+The optional `ProgressState.completedActions` array stores completed action IDs alongside step and preset progress. The controller restores the snapshot from `progressState` or `getProgressState` and passes updated snapshots to `onSave.progress`. Applying a progress snapshot replaces the action history with the IDs in that snapshot. An empty or omitted `completedActions` field means there are no recorded actions.
 
 `resetToDefaultState()` clears action history along with the other progress and can run before the first load. Resetting a single preset keeps actions available to other presets.
 

@@ -318,6 +318,55 @@ describe('store api', function () {
                 controller,
             );
         });
+
+        it.each(['state change', 'preset finish', 'finish listener'])(
+            'keeps progress empty when a full reset interrupts the last action during %s',
+            async (phase) => {
+                const options = getOptions(
+                    {},
+                    {presetPassedSteps: {createProject: ['openBoard', 'createSprint']}},
+                );
+                options.dateNow = () => NOW_DATE;
+                options.config.presets.createProject.steps[2].targetAction = 'issueCreated';
+                const targetActionCompleted = vi.fn();
+                const finishPreset = vi.fn();
+                const controller = new Controller({
+                    ...options,
+                    hooks: {targetActionCompleted, finishPreset},
+                });
+                await controller.stepElementReached({
+                    stepSlug: 'createIssue',
+                    element: getAnchorElement(),
+                });
+                expect(controller.hintStore.state.open).toBe(true);
+
+                let reset: Promise<void> | undefined;
+                const resetProgress = () => {
+                    reset = controller.resetToDefaultState();
+                };
+                if (phase === 'finish listener') {
+                    finishPreset.mockImplementation(resetProgress);
+                }
+                const unsubscribe = controller.subscribe(() => {
+                    if (phase === 'state change' && controller.hasCompletedAction('issueCreated')) {
+                        unsubscribe();
+                        resetProgress();
+                    }
+                });
+                const completion = controller.completeAction('issueCreated');
+                unsubscribe();
+                if (phase === 'preset finish') resetProgress();
+                await completion;
+                expect(reset).toBeDefined();
+                await reset;
+
+                const empty = {presetPassedSteps: {}, finishedPresets: []};
+                expect(controller.getSnapshot().progress).toEqual(empty);
+                expect(options.onSave.progress).toHaveBeenLastCalledWith(empty);
+                expect(targetActionCompleted).not.toHaveBeenCalled();
+                expect(finishPreset).toHaveBeenCalledTimes(phase === 'finish listener' ? 1 : 0);
+            },
+        );
     });
 });
 
@@ -796,7 +845,6 @@ it('resetToDefaultState -> hidden and empty ', async function () {
         progress: {
             finishedPresets: [],
             presetPassedSteps: {},
-            completedActions: [],
         },
     });
 });

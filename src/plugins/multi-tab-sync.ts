@@ -35,15 +35,8 @@ export class MultiTabSyncPlugin implements OnboardingPlugin {
         window.addEventListener('storage', this.handleLSEvent);
 
         if (this.options.__unstable_enableStateSync) {
-            onboarding.events.subscribe(
-                'stateChange',
-                ({progressReset}: EventsMap['stateChange']) => {
-                    const snapshot = onboarding.getPersistedState();
-                    if (!progressReset && snapshot.progress?.completedActions?.length === 0) {
-                        delete snapshot.progress.completedActions;
-                    }
-                    this.changeState(snapshot);
-                },
+            onboarding.events.subscribe('stateChange', () =>
+                this.changeState(onboarding.getPersistedState()),
             );
         }
 
