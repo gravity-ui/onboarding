@@ -83,7 +83,7 @@ export class PromoTabSyncPlugin implements PromoManagerPlugin {
                                 promoManager.skipPromo(activePromo);
 
                                 if (onboarding?.hintStore.state.hint?.preset === activePromo) {
-                                    onboarding.hintStore.closeHint('externalEvent');
+                                    onboarding.hintStore.closeHint('interrupted');
                                 }
                             }
 

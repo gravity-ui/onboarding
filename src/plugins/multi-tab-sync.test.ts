@@ -51,6 +51,28 @@ describe('close hint sync', function () {
             expect(localStorage.getItem('onboarding.plugin-sync.closeHint')).toBe('createSprint');
         });
 
+        it.each([
+            ['interrupted', null],
+            ['externalEvent', 'createSprint'],
+        ] as const)('programmatic close with %s -> store %s', async (source, expected) => {
+            const plugin = new MultiTabSyncPlugin();
+            const controller = new Controller({
+                ...getOptions(),
+                plugins: [plugin],
+                dateNow: () => new Date(Date.UTC(2025, 0, 1)),
+            });
+            await controller.stepElementReached({
+                stepSlug: 'createSprint',
+                element: getAnchorElement(),
+            });
+            expect(controller.hintStore.state.open).toBe(true);
+
+            controller.closeHint('createSprint', source);
+
+            expect(controller.hintStore.state.open).toBe(false);
+            expect(localStorage.getItem(plugin.options.closeHintLSKey)).toBe(expected);
+        });
+
         it('custom LS key -> change ls on hint close', async function () {
             const options = getOptions();
             options.plugins = [

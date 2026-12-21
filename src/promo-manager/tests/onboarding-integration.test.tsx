@@ -4,6 +4,7 @@ import {testOptions} from './options';
 import {getAnchorElement, getOptionsWithCombined, getOptionsWithPromo} from '../../tests/utils';
 import {waitForNextTick} from './utils';
 import {PromoPresetsPlugin} from '../../plugins/promo-presets';
+import {MultiTabSyncPlugin} from '../../plugins/multi-tab-sync';
 import {PromoTabSyncPlugin} from '../plugins/promo-tab-sync-plugin';
 import type {Condition, OnboardingIntegrationOptions, PromoOptions} from '../core/types';
 import type {LazyPreset} from '../../types';
@@ -1360,8 +1361,11 @@ describe('hint mode (default) regression', function () {
 
     it('tab-sync takeover (fresh progress finishes the active promo) releases it and closes its hint (anchor connected)', async function () {
         const {options, onboardingController} = getData();
+        const sync = new MultiTabSyncPlugin({closeHintLSKey: 'tabSyncCloseHint'});
+        sync.apply({onboarding: onboardingController});
         const controller = new Controller({
             ...options,
+            dateNow: () => Date.UTC(2025, 0, 1),
             plugins: [
                 new PromoTabSyncPlugin({
                     stateLSKey: 'tabSyncTest',
@@ -1406,6 +1410,7 @@ describe('hint mode (default) regression', function () {
         // close is at the hintStore level.
         expect(controller.state.base.activePromo).toBe(null);
         expect(onboardingController.hintStore.state.open).toBe(false);
+        expect(localStorage.getItem(sync.options.closeHintLSKey)).toBeNull();
     });
 
     it('tab-sync pull of unrelated fresh progress keeps the hint open and the slot held', async function () {
