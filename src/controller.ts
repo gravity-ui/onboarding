@@ -90,6 +90,7 @@ export class Controller<HintParams, Presets extends string, Steps extends string
     private progressReady = false;
     private progressResetVersion = 0;
     private pendingProgressSave?: Promise<void>;
+    private manualPassHint?: HintStore<HintParams, Presets, Steps>['state']['hint'];
 
     constructor(
         options: InitOptions<HintParams, Presets, Steps>,
@@ -210,6 +211,7 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         const resetVersion = this.progressResetVersion;
         const matchesVisibleStep =
             hint?.step.targetAction === actionId &&
+            this.manualPassHint !== hint &&
             this.hintStore.state.open &&
             this.state.base.enabled &&
             this.state.base.activePresets.includes(hint.preset);
@@ -229,38 +231,21 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         }
     };
 
-    passStep = async (stepSlug: Steps) => {
-        if (this.status === 'disabled') {
-            return;
+    passStep = (stepSlug: Steps) => {
+        const hint = this.hintStore?.state.hint;
+        if (
+            !hint ||
+            hint.step.slug !== stepSlug ||
+            hint.step.targetAction === undefined ||
+            !this.state.base.availablePresets.includes(hint.preset)
+        ) {
+            return this.passAvailableStep(stepSlug);
         }
 
-        await this.ensurePresetsLoaded();
-
-        this.logger.debug('Step passed', stepSlug);
-
-        const preset = this.findAvailablePresetWithStep(stepSlug);
-
-        if (!preset) {
-            return;
-        }
-
-        await this.ensureRunning();
-        this.progressLoadedGuard();
-
-        if (this.isLazyStub(preset)) {
-            const passedSteps = this.state.progress.presetPassedSteps[preset] ?? [];
-            if (passedSteps.includes(stepSlug)) {
-                this.logger.debug('Step already passed', preset, stepSlug);
-                return;
-            }
-
-            if (!(await this.ensurePresetLoaded(preset))) {
-                this.logger.debug('Skip step pass — lazy preset failed to load', preset, stepSlug);
-                return;
-            }
-        }
-
-        await this.passPresetStep(preset, stepSlug);
+        this.manualPassHint = hint;
+        return this.passAvailableStep(stepSlug).finally(() => {
+            if (this.manualPassHint === hint) this.manualPassHint = undefined;
+        });
     };
 
     setWizardState = async (state: BaseState['wizardState']) => {
@@ -807,23 +792,23 @@ export class Controller<HintParams, Presets extends string, Steps extends string
     }
 
     async resetToDefaultState() {
-        for (const preset of this.state.base.activePresets as Presets[]) {
-            if (this.isTemporaryPreset(preset)) await this.cancelResolvedPreset(preset);
-        }
+        const cancellations = (this.state.base.activePresets as Presets[])
+            .filter((preset) => this.isTemporaryPreset(preset))
+            .map((preset) => this.cancelResolvedPreset(preset));
+
         const visiblePreset = this.hintStore.state.hint?.preset;
         if (visiblePreset && this.isTemporaryPreset(visiblePreset)) {
             this.closeHint(undefined, 'interrupted');
         }
 
+        const base = this.getPersistedBase(this.fulfillUserBaseState({}));
         this.progressReady = true;
         this.progressResetVersion++;
         this.pendingProgressSave = undefined;
-        this.state = {
-            base: this.getPersistedBase(this.fulfillUserBaseState({})),
-            progress: getDefaultProgressState(),
-        };
+        this.manualPassHint = undefined;
+        this.state = {base, progress: getDefaultProgressState()};
 
-        await this.updateBaseState();
+        await Promise.all([...cancellations, this.updateBaseState()]);
         await this.updateProgress();
     }
 
@@ -1280,6 +1265,43 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             this.events
                 .emit('targetActionCompleted', {actionId, firstCompletion})
                 .catch((error) => this.logger.error('Target action listener failed', error));
+        }
+    }
+
+    private async passAvailableStep(stepSlug: Steps) {
+        if (this.status === 'disabled') {
+            return;
+        }
+
+        const resetVersion = this.progressResetVersion;
+        await this.ensurePresetsLoaded();
+
+        this.logger.debug('Step passed', stepSlug);
+
+        const preset = this.findAvailablePresetWithStep(stepSlug);
+
+        if (!preset) {
+            return;
+        }
+
+        await this.ensureRunning();
+        this.progressLoadedGuard();
+
+        if (this.isLazyStub(preset)) {
+            const passedSteps = this.state.progress.presetPassedSteps[preset] ?? [];
+            if (passedSteps.includes(stepSlug)) {
+                this.logger.debug('Step already passed', preset, stepSlug);
+                return;
+            }
+
+            if (!(await this.ensurePresetLoaded(preset))) {
+                this.logger.debug('Skip step pass — lazy preset failed to load', preset, stepSlug);
+                return;
+            }
+        }
+
+        if (resetVersion === this.progressResetVersion) {
+            await this.passPresetStep(preset, stepSlug);
         }
     }
 

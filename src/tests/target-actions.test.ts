@@ -1,5 +1,6 @@
 import {Controller} from '../controller';
 import {createControlledPromise} from '../debounce';
+import {createOnboarding, passStep} from '../index';
 import {Controller as PromoController} from '../promo-manager/core/controller';
 import {testOptions as promoOptions} from '../promo-manager/tests/options';
 import type {ProgressState} from '../types';
@@ -150,6 +151,39 @@ describe('target actions', () => {
             controller,
         );
     });
+
+    it.each(['passStep', 'completeAction'])(
+        'keeps the first attribution when %s is called first',
+        async (first) => {
+            useDebounceTimers();
+            const stepPass = vi.fn();
+            const targetActionCompleted = vi.fn();
+            const {controller} = createOnboarding({
+                ...getSharedActionOptions('preset1'),
+                hooks: {stepPass, targetActionCompleted},
+            });
+            await controller.stepElementReached({stepSlug: 'step1', element: getAnchorElement()});
+            expect(controller.hintStore.state.open).toBe(true);
+
+            if (first === 'passStep') passStep('step1');
+            const completion = controller.completeAction('starDocument');
+            if (first === 'completeAction') passStep('step1');
+            await vi.runAllTimersAsync();
+            await completion;
+
+            const step = {preset: 'preset1', step: 'step1'};
+            expect(stepPass.mock.calls.map(([event]) => event)).toStrictEqual([
+                first === 'passStep'
+                    ? step
+                    : {...step, source: 'targetAction', actionId: 'starDocument'},
+            ]);
+            expect(controller.hasCompletedAction('starDocument')).toBe(true);
+            expect(targetActionCompleted).toHaveBeenCalledExactlyOnceWith(
+                {actionId: 'starDocument', firstCompletion: true},
+                controller,
+            );
+        },
+    );
 
     it('passes only the visible matching step, including on a repeated action', async () => {
         const stepPass = vi.fn();
@@ -354,26 +388,47 @@ describe('target actions', () => {
         },
     );
 
-    it('emits only the new report when the same action is reported across a reset before dispatch', async () => {
-        useDebounceTimers();
-        const targetActionCompleted = vi.fn();
-        const controller = new Controller({...getOptions(), hooks: {targetActionCompleted}});
-        await controller.loadProgress();
+    it.each(['persistent', 'temporary'] as const)(
+        'keeps the new report when resetting an active %s preset before dispatch',
+        async (persistence) => {
+            useDebounceTimers();
+            const targetActionCompleted = vi.fn();
+            const cancellation = createControlledPromise();
+            const cancelPreset = vi.fn(() => cancellation.promise);
+            const options = getOptions({activePresets: []});
+            const controller = new Controller({
+                ...options,
+                config: {
+                    presets: {
+                        createProject: {...options.config.presets.createProject, persistence},
+                    },
+                },
+                hooks: {targetActionCompleted, cancelPreset},
+            });
+            const running = controller.runPreset('createProject');
+            await vi.runAllTimersAsync();
+            expect(await running).toBe(true);
+            await controller.loadProgress();
 
-        const previous = controller.completeAction('filterSaved');
-        expect(controller.hasCompletedAction('filterSaved')).toBe(true);
-        const reset = controller.resetToDefaultState();
-        expect(controller.hasCompletedAction('filterSaved')).toBe(false);
-        const current = controller.completeAction('filterSaved');
-        await vi.runAllTimersAsync();
-        await Promise.all([previous, reset, current]);
+            const previous = controller.completeAction('filterSaved');
+            expect(controller.hasCompletedAction('filterSaved')).toBe(true);
+            const reset = controller.resetToDefaultState();
+            const completedAtReset = controller.hasCompletedAction('filterSaved');
+            const current = controller.completeAction('filterSaved');
+            await vi.runAllTimersAsync();
+            cancellation.resolve();
+            await vi.runAllTimersAsync();
+            await Promise.all([previous, reset, current]);
 
-        expect(targetActionCompleted).toHaveBeenCalledExactlyOnceWith(
-            {actionId: 'filterSaved', firstCompletion: true},
-            controller,
-        );
-        expect(controller.state.progress?.completedActions).toEqual(['filterSaved']);
-    });
+            expect(cancelPreset).toHaveBeenCalledTimes(persistence === 'temporary' ? 1 : 0);
+            expect(targetActionCompleted).toHaveBeenCalledExactlyOnceWith(
+                {actionId: 'filterSaved', firstCompletion: true},
+                controller,
+            );
+            expect(completedAtReset).toBe(false);
+            expect(controller.state.progress?.completedActions).toEqual(['filterSaved']);
+        },
+    );
 
     it('logs a failed initial load and retries on the next action without saving an incomplete snapshot', async () => {
         const options = getOptions();
