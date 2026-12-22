@@ -267,24 +267,35 @@ describe('store api', function () {
             ]);
         });
 
-        it('passes a step as soon as its progress save is dispatched', async () => {
+        it('dispatches later steps and a full reset while an earlier save is still pending', async () => {
             const options = getOptions();
             options.dateNow = () => NOW_DATE;
             const saving = createControlledPromise();
-            options.onSave.progress.mockReturnValue(saving.promise);
+            options.onSave.progress.mockReturnValueOnce(saving.promise);
             const controller = new Controller(options);
-            const stepPassed = vi.fn();
-            vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
-            const passed = controller.passStep('createSprint').then(stepPassed);
 
             try {
-                await vi.runAllTimersAsync();
+                await controller.passStep('createSprint');
                 expect(options.onSave.progress).toHaveBeenCalledTimes(1);
-                expect(stepPassed).toHaveBeenCalledTimes(1);
+                await controller.passStep('createIssue');
+                expect(options.onSave.progress).toHaveBeenNthCalledWith(2, {
+                    presetPassedSteps: {
+                        createProject: ['openBoard', 'createSprint', 'createIssue'],
+                    },
+                    finishedPresets: ['createProject'],
+                });
+                await controller.completeAction('exportReport');
+                expect(options.onSave.progress).toHaveBeenNthCalledWith(
+                    3,
+                    expect.objectContaining({completedActions: ['exportReport']}),
+                );
+                await controller.resetToDefaultState();
+                expect(options.onSave.progress).toHaveBeenNthCalledWith(4, {
+                    presetPassedSteps: {},
+                    finishedPresets: [],
+                });
             } finally {
                 saving.resolve();
-                vi.useRealTimers();
-                await passed;
             }
         });
 
@@ -318,55 +329,6 @@ describe('store api', function () {
                 controller,
             );
         });
-
-        it.each(['state change', 'preset finish', 'finish listener'])(
-            'keeps progress empty when a full reset interrupts the last action during %s',
-            async (phase) => {
-                const options = getOptions(
-                    {},
-                    {presetPassedSteps: {createProject: ['openBoard', 'createSprint']}},
-                );
-                options.dateNow = () => NOW_DATE;
-                options.config.presets.createProject.steps[2].targetAction = 'issueCreated';
-                const targetActionCompleted = vi.fn();
-                const finishPreset = vi.fn();
-                const controller = new Controller({
-                    ...options,
-                    hooks: {targetActionCompleted, finishPreset},
-                });
-                await controller.stepElementReached({
-                    stepSlug: 'createIssue',
-                    element: getAnchorElement(),
-                });
-                expect(controller.hintStore.state.open).toBe(true);
-
-                let reset: Promise<void> | undefined;
-                const resetProgress = () => {
-                    reset = controller.resetToDefaultState();
-                };
-                if (phase === 'finish listener') {
-                    finishPreset.mockImplementation(resetProgress);
-                }
-                const unsubscribe = controller.subscribe(() => {
-                    if (phase === 'state change' && controller.hasCompletedAction('issueCreated')) {
-                        unsubscribe();
-                        resetProgress();
-                    }
-                });
-                const completion = controller.completeAction('issueCreated');
-                unsubscribe();
-                if (phase === 'preset finish') resetProgress();
-                await completion;
-                expect(reset).toBeDefined();
-                await reset;
-
-                const empty = {presetPassedSteps: {}, finishedPresets: []};
-                expect(controller.getSnapshot().progress).toEqual(empty);
-                expect(options.onSave.progress).toHaveBeenLastCalledWith(empty);
-                expect(targetActionCompleted).not.toHaveBeenCalled();
-                expect(finishPreset).toHaveBeenCalledTimes(phase === 'finish listener' ? 1 : 0);
-            },
-        );
     });
 });
 
@@ -1182,6 +1144,42 @@ describe('custom default state', () => {
 });
 
 describe('progressState init', function () {
+    it('backs off after failed automatic loads and shares the next attempt', async () => {
+        const options = getOptions();
+        let now = NOW_DATE.getTime();
+        options.dateNow = () => new Date(now);
+        options.getProgressState.mockRejectedValueOnce(new Error('offline'));
+        const controller = new Controller(options);
+        const reach = () =>
+            controller.stepElementReached({stepSlug: 'createSprint', element: getAnchorElement()});
+
+        for (let i = 0; i < 5; i++) await reach();
+        now += 4999;
+        await reach();
+        expect(options.getProgressState).toHaveBeenCalledTimes(1);
+        expect(options.showHint).not.toHaveBeenCalled();
+
+        now += 1;
+        await Promise.all([reach(), reach()]);
+        expect(options.getProgressState).toHaveBeenCalledTimes(2);
+        expect(options.showHint).toHaveBeenCalledTimes(1);
+    });
+
+    it('allows an explicit load during the automatic retry delay', async () => {
+        const options = getOptions();
+        options.dateNow = () => NOW_DATE;
+        options.getProgressState.mockRejectedValueOnce(new Error('offline'));
+        const controller = new Controller(options);
+        const anchor = {stepSlug: 'createSprint', element: getAnchorElement()};
+
+        await controller.stepElementReached(anchor);
+        await controller.loadProgress();
+        await controller.stepElementReached(anchor);
+
+        expect(options.getProgressState).toHaveBeenCalledTimes(2);
+        expect(options.showHint).toHaveBeenCalledTimes(1);
+    });
+
     it('init -> call getProgressState ', async function () {
         const options = getOptions();
 

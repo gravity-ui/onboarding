@@ -426,7 +426,7 @@ Semantics:
 
 ### Target actions
 
-Set `targetAction: 'exportReport'` on any step that teaches the user to export a report. Several steps can share an action ID. In a React component, use `useTargetAction` to bind the ID and call `completeAction()` after the export succeeds. Outside React, call `controller.completeAction('exportReport')` directly. Actions are recorded even when onboarding is disabled. If a matching hint is visible, its step passes immediately and the `stepPass` event includes `source: 'targetAction'` and `actionId`. A Next button that calls `passStep` completes only the step.
+Several steps can share `targetAction: 'exportReport'`. Report that action after the export succeeds. In React, `useTargetAction` binds the ID. Outside React, call `controller.completeAction('exportReport')` directly.
 
 ```tsx
 const {controller, useTargetAction} = createOnboarding(onboardingOptions);
@@ -443,11 +443,15 @@ function ExportButton() {
 }
 ```
 
-The optional `ProgressState.completedActions` array stores completed action IDs alongside step and preset progress. The controller restores the snapshot from `progressState` or `getProgressState` and passes updated snapshots to `onSave.progress`. Applying a progress snapshot replaces the action history with the IDs in that snapshot. An empty or omitted `completedActions` field means there are no recorded actions.
+The controller checks which hint is visible when you call `completeAction()`. With onboarding enabled, a matching pending step in an active preset can pass immediately. Its `stepPass` event includes `source: 'targetAction'` and `actionId`. A Next button that calls `passStep` completes only the step.
 
-`resetToDefaultState()` clears action history along with the other progress and can run before the first load. Resetting a single preset keeps actions available to other presets.
+- If an export dialog unmounts the button and closes the hint before the export succeeds, the action is recorded. The step stays pending and its hint can appear again when the button returns.
+- With `baseState.enabled` set to `false` or `globalSwitch: 'off'`, reporting an action records it without advancing a step.
+- A step with `passMode: 'onShowHint'` passes when its hint opens. Reporting the action later leaves the hint open without a second `stepPass`.
 
-If progress loads asynchronously, await `controller.loadProgress()` before evaluating synchronous promo conditions. This loads the saved progress without starting onboarding.
+The controller restores `ProgressState.completedActions` from `progressState` or `getProgressState`. Applying a progress snapshot replaces the action history. An empty or omitted `completedActions` field means no actions are recorded. `resetToDefaultState()` clears action, step and preset progress. Resetting a single preset preserves shared actions.
+
+Await `controller.loadProgress()` to load saved progress before evaluating synchronous promo conditions. This works without starting onboarding.
 
 ```ts
 await controller.loadProgress();
@@ -458,9 +462,11 @@ const exportPromo = {
 };
 ```
 
-Once progress is loaded, `completeAction` immediately adds a new ID to `completedActions` and schedules the usual debounced progress save. Its promise resolves after the save is dispatched, while the host may still be writing the snapshot. If the host save fails, the ID stays in memory. Reporting the same ID again skips the action write.
+If the initial progress load fails, `completeAction()` logs the error and resolves without recording the action or emitting `targetActionCompleted`. A later successful load only restores saved IDs. Report the action again to record it. For five seconds after a load failure, the controller skips automatic retries when a hint anchor appears. Explicit calls to `loadProgress()` or `completeAction()` can retry immediately.
 
-Subscribe to `targetActionCompleted` to receive `{actionId, firstCompletion}` for each report. `firstCompletion` is true for the first local registration of a previously unseen ID. Loading saved IDs restores their completion state silently.
+Once progress is loaded, a new ID is recorded in memory immediately. `completeAction()` resolves after the debounced save is dispatched to `onSave.progress`. Saves run independently and may finish out of order. The host can enforce write order if its storage requires it. A failed save leaves the ID in memory, and reporting it again skips the action write.
+
+Subscribe to `targetActionCompleted` to receive `{actionId, firstCompletion}` for each recorded occurrence. `firstCompletion` is true for the first local registration of an ID. Restoring saved IDs is silent.
 
 ## Events
 

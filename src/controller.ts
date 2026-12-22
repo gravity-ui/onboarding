@@ -23,6 +23,7 @@ type Listener = () => void;
 type OnboardingState = {base: BaseState; progress?: ProgressState};
 
 const presetLists = ['availablePresets', 'activePresets', 'suggestedPresets'] as const;
+const progressRetryDelayMs = 5_000;
 
 function hasTemporaryPersistence<HintParams, Steps extends string>(
     preset?: Preset<HintParams, Steps>,
@@ -88,7 +89,7 @@ export class Controller<HintParams, Presets extends string, Steps extends string
     private presetsLoadingPromise: Promise<void> | undefined;
     private presetLoadingPromises = new Map<string, Promise<void>>();
     private progressReady = false;
-    private progressResetVersion = 0;
+    private nextProgressRetryAt = 0;
     private pendingProgressSave?: Promise<void>;
     private manualPassHint?: HintStore<HintParams, Presets, Steps>['state']['hint'];
 
@@ -151,13 +152,13 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             this.options.onSave.state(this.state.base);
         }, 100);
 
-        let previousSave = Promise.resolve();
-        this.saveProgressState = createDebounceHandler(() => {
-            this.progressLoadedGuard();
-            const snapshot = this.getPersistedProgress(this.state.progress);
-            previousSave = previousSave
-                .then(() => this.options.onSave.progress(snapshot))
-                .catch((error) => this.logger.error('Failed to save onboarding progress', error));
+        this.saveProgressState = createDebounceHandler(async () => {
+            try {
+                this.progressLoadedGuard();
+                await this.options.onSave.progress(this.getPersistedProgress(this.state.progress));
+            } catch (error) {
+                this.logger.error('Failed to save onboarding progress', error);
+            }
         }, 100);
 
         this.events.emit('init', {});
@@ -208,7 +209,6 @@ export class Controller<HintParams, Presets extends string, Steps extends string
 
     completeAction = async (actionId: string) => {
         const {hint} = this.hintStore.state;
-        const resetVersion = this.progressResetVersion;
         const matchesVisibleStep =
             hint?.step.targetAction === actionId &&
             this.manualPassHint !== hint &&
@@ -217,8 +217,8 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             this.state.base.activePresets.includes(hint.preset);
 
         try {
-            const recording = this.recordAction(actionId, resetVersion);
-            if (matchesVisibleStep && resetVersion === this.progressResetVersion) {
+            const recording = this.recordAction(actionId);
+            if (matchesVisibleStep) {
                 await Promise.all([
                     recording,
                     this.passPresetStep(hint.preset, hint.step.slug, hint),
@@ -309,13 +309,10 @@ export class Controller<HintParams, Presets extends string, Steps extends string
     processElementAppearance = async (stepData: ReachElementParams<Presets, Steps>) => {
         const {preset, element, stepSlug} = stepData;
 
-        if (!this.state.base.enabled) {
-            this.logger.debug('Onboarding is not enabled', preset, stepSlug);
+        if (!(await this.ensureHintProgress())) {
+            this.logger.debug('Hint progress unavailable', preset, stepSlug);
             return;
         }
-
-        await this.ensureRunning();
-        this.progressLoadedGuard();
 
         if (this.hintStore.state.hint?.step.slug === stepSlug && this.hintStore.state.open) {
             this.logger.debug('Updating hint anchor', preset, stepSlug);
@@ -668,7 +665,6 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             return false;
         }
 
-        const resetVersion = this.progressResetVersion;
         await this.ensurePresetsLoaded();
 
         // take normal or find internal
@@ -696,7 +692,6 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             await this.ensurePresetLoaded(presetSlug);
         }
 
-        if (resetVersion !== this.progressResetVersion) return false;
         this.logger.debug('Preset finished', presetToFinish);
 
         this.events.emit('finishPreset', {preset: presetSlug});
@@ -705,7 +700,6 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             hooks.onEnd?.();
         }
 
-        if (resetVersion !== this.progressResetVersion) return false;
         this.state.base.activePresets = this.state.base.activePresets.filter(
             (activePresetSlug) => activePresetSlug !== presetSlug,
         );
@@ -792,23 +786,21 @@ export class Controller<HintParams, Presets extends string, Steps extends string
     }
 
     async resetToDefaultState() {
-        const cancellations = (this.state.base.activePresets as Presets[])
-            .filter((preset) => this.isTemporaryPreset(preset))
-            .map((preset) => this.cancelResolvedPreset(preset));
-
+        for (const preset of this.state.base.activePresets as Presets[]) {
+            if (this.isTemporaryPreset(preset)) await this.cancelResolvedPreset(preset);
+        }
         const visiblePreset = this.hintStore.state.hint?.preset;
         if (visiblePreset && this.isTemporaryPreset(visiblePreset)) {
             this.closeHint(undefined, 'interrupted');
         }
 
-        const base = this.getPersistedBase(this.fulfillUserBaseState({}));
         this.progressReady = true;
-        this.progressResetVersion++;
-        this.pendingProgressSave = undefined;
-        this.manualPassHint = undefined;
-        this.state = {base, progress: getDefaultProgressState()};
+        this.state = {
+            base: this.getPersistedBase(this.fulfillUserBaseState({})),
+            progress: getDefaultProgressState(),
+        };
 
-        await Promise.all([...cancellations, this.updateBaseState()]);
+        await this.updateBaseState();
         await this.updateProgress();
     }
 
@@ -905,15 +897,33 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         return loading;
     }
 
+    private async ensureHintProgress() {
+        if (!this.state.base.enabled) return false;
+
+        if (
+            this.progressReady ||
+            this.progressLoadingPromise ||
+            this.getOnboardingDate().getTime() >= this.nextProgressRetryAt
+        ) {
+            await this.ensureRunning();
+        }
+
+        return Boolean(this.state.progress);
+    }
+
     private async ensureProgressLoaded(activate: boolean) {
         if (!this.progressReady) {
             let stored = this.options.progressState;
             if (!stored) {
-                this.progressLoadingPromise ??= this.options.getProgressState().catch((error) => {
+                try {
+                    this.progressLoadingPromise ??= this.options.getProgressState();
+                    stored = await this.progressLoadingPromise;
+                } catch (error) {
                     this.progressLoadingPromise = undefined;
+                    this.nextProgressRetryAt =
+                        this.getOnboardingDate().getTime() + progressRetryDelayMs;
                     throw error;
-                });
-                stored = await this.progressLoadingPromise;
+                }
             }
             if (!this.progressReady) {
                 this.initProgressState(stored, activate);
@@ -1247,9 +1257,8 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         return this.state.progress?.presetPassedSteps[preset] ?? [];
     }
 
-    private async recordAction(actionId: string, resetVersion: number) {
+    private async recordAction(actionId: string) {
         if (!this.progressReady) await this.loadProgress();
-        if (resetVersion !== this.progressResetVersion) return;
         this.progressLoadedGuard();
 
         const firstCompletion = !this.hasCompletedAction(actionId);
@@ -1261,11 +1270,9 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             await this.pendingProgressSave;
         }
 
-        if (resetVersion === this.progressResetVersion) {
-            this.events
-                .emit('targetActionCompleted', {actionId, firstCompletion})
-                .catch((error) => this.logger.error('Target action listener failed', error));
-        }
+        this.events
+            .emit('targetActionCompleted', {actionId, firstCompletion})
+            .catch((error) => this.logger.error('Target action listener failed', error));
     }
 
     private async passAvailableStep(stepSlug: Steps) {
@@ -1273,7 +1280,6 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             return;
         }
 
-        const resetVersion = this.progressResetVersion;
         await this.ensurePresetsLoaded();
 
         this.logger.debug('Step passed', stepSlug);
@@ -1300,9 +1306,7 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             }
         }
 
-        if (resetVersion === this.progressResetVersion) {
-            await this.passPresetStep(preset, stepSlug);
-        }
+        await this.passPresetStep(preset, stepSlug);
     }
 
     private async passPresetStep(
