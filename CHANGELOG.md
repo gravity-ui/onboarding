@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.14.0](https://github.com/gravity-ui/onboarding/compare/v1.13.0...v1.14.0) (2026-12-24)
+
+
+### Features
+
+* **onboarding:** support independent target actions ([1c9bd7f](https://github.com/gravity-ui/onboarding/commit/1c9bd7f99785d52849deb4799e7cf18d4f3f6eb3))
+
+
+### Bug Fixes
+
+* **onboarding:** dispatch saves independently and limit automatic progress retries ([792d316](https://github.com/gravity-ui/onboarding/commit/792d3169567e48ac3f7d55b9c9bbe2765c2d7fe9))
+* **onboarding:** handle progress resets and expose useTargetAction ([0a425f6](https://github.com/gravity-ui/onboarding/commit/0a425f6aa6392a371f422e7a7ddeda1003016b0d))
+* **onboarding:** preserve step attribution and actions reported during reset ([a5d717c](https://github.com/gravity-ui/onboarding/commit/a5d717cc0a3462d63a5872ac620365e6e2301c05))
+* **onboarding:** restore progress snapshots consistently across tabs ([eb0b075](https://github.com/gravity-ui/onboarding/commit/eb0b075afcc1d66d8f12d460c1762abe76d85a96))
+
 ## [1.13.0](https://github.com/gravity-ui/onboarding/compare/v1.12.4...v1.13.0) (2026-12-09)
 
 
