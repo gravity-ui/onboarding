@@ -282,6 +282,7 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             return;
         }
 
+        const resetVersion = this.resetVersion;
         await this.ensurePresetsLoaded();
 
         this.logger.debug('Step element reached', stepSlug, element);
@@ -301,7 +302,7 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         };
         const shouldProcessAppearance = await this.events.emit('stepElementReached', {stepData});
 
-        if (shouldProcessAppearance) {
+        if (shouldProcessAppearance && resetVersion === this.resetVersion) {
             await this.processElementAppearance(stepData);
         } else {
             this.logger.debug('Reject process appearance', stepSlug);
@@ -309,6 +310,7 @@ export class Controller<HintParams, Presets extends string, Steps extends string
     };
 
     processElementAppearance = async (stepData: ReachElementParams<Presets, Steps>) => {
+        const resetVersion = this.resetVersion;
         const {preset, element, stepSlug} = stepData;
 
         if (!(await this.ensureHintProgress())) {
@@ -316,18 +318,15 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             return;
         }
 
-        if (this.hintStore.state.hint?.step.slug === stepSlug && this.hintStore.state.open) {
-            this.logger.debug('Updating hint anchor', preset, stepSlug);
-            this.hintStore.updateHintAnchor({element, step: stepSlug});
+        if (this.hintStore.state.open) {
+            if (this.hintStore.state.hint?.step.slug === stepSlug) {
+                this.hintStore.updateHintAnchor({element, step: stepSlug});
+            }
+            return;
         }
 
         if (this.closedHints.has(stepSlug)) {
             this.logger.debug('Hint for step was shown and closed', preset, stepSlug);
-            return;
-        }
-
-        if (this.hintStore.state.open) {
-            this.logger.debug('Wait for close current hint', preset, stepSlug);
             return;
         }
 
@@ -376,9 +375,7 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             return;
         }
 
-        if (this.hintStore.state.open) {
-            return;
-        }
+        if (this.hintStore.state.open || resetVersion !== this.resetVersion) return;
 
         if (this.isTemporaryPreset(preset) && !this.state.base.activePresets.includes(preset)) {
             return;
@@ -390,7 +387,7 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         this.options.showHint?.({preset, element: currentElement, step});
         this.hintStore.showHint({preset, element: currentElement, step});
 
-        if (step.passMode === 'onShowHint') {
+        if (step.passMode === 'onShowHint' && resetVersion === this.resetVersion) {
             await this.passStep(stepSlug);
         }
     };
@@ -588,6 +585,7 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             return false;
         }
 
+        const resetVersion = this.resetVersion;
         await this.ensurePresetsLoaded();
         // A rejected loader means there is no body — runPreset returns false
         // instead of propagating the exception to the caller.
@@ -611,6 +609,7 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             await this.ensureRunning();
             this.progressLoadedGuard();
             await this.cancelResolvedPreset(presetSlug);
+            if (resetVersion !== this.resetVersion) return false;
             delete this.state.progress.presetPassedSteps[presetSlug];
         }
 
@@ -622,6 +621,7 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         }
 
         await this.events.emit('beforeRunPreset', {preset: presetSlug});
+        if (resetVersion !== this.resetVersion) return false;
 
         const {availablePresets, activePresets, suggestedPresets} = this.state.base;
         if (!availablePresets.includes(presetSlug)) availablePresets.push(presetSlug);
@@ -631,6 +631,7 @@ export class Controller<HintParams, Presets extends string, Steps extends string
         if (!suggestedPresets.includes(presetSlug)) suggestedPresets.push(presetSlug);
 
         await this.closeHint();
+        if (resetVersion !== this.resetVersion) return false;
 
         const actualPreset = this.options.config.presets[presetSlug] as CommonPreset<
             HintParams,
@@ -806,12 +807,9 @@ export class Controller<HintParams, Presets extends string, Steps extends string
             progress: getDefaultProgressState(),
         };
         this.resetVersion++;
-        this.pendingProgressSave = undefined;
         this.manualPassHint = undefined;
-        if (this.status === 'idle') this.status = 'active';
 
-        await Promise.all([...cancellations, this.updateBaseState()]);
-        await this.updateProgress();
+        await Promise.all([...cancellations, this.updateBaseState(), this.updateProgress()]);
     }
 
     closeHint = (stepSlug?: Steps, eventSource: HintCloseSource = 'externalEvent') => {

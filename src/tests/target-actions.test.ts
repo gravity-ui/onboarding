@@ -416,6 +416,31 @@ describe('target actions', () => {
         );
     });
 
+    it('lets a new action pass the same visible hint after a reset interrupts passStep', async () => {
+        useDebounceTimers();
+        const options = getSharedActionOptions('preset1');
+        const stepPass = vi.fn();
+        const controller = new Controller({
+            ...options,
+            customDefaultState: options.baseState,
+            hooks: {stepPass},
+        });
+        await controller.stepElementReached({stepSlug: 'step1', element: getAnchorElement()});
+        expect(controller.hintStore.state.open).toBe(true);
+
+        const previous = controller.passStep('step1');
+        const reset = controller.resetToDefaultState();
+        const current = controller.completeAction('starDocument');
+        await vi.runAllTimersAsync();
+        await Promise.all([previous, reset, current]);
+
+        expect(stepPass).toHaveBeenCalledExactlyOnceWith(
+            {preset: 'preset1', step: 'step1', source: 'targetAction', actionId: 'starDocument'},
+            controller,
+        );
+        expect(controller.state.progress?.presetPassedSteps).toEqual({preset1: ['step1']});
+    });
+
     it('ignores an old action event and keeps a new report during a full reset', async () => {
         useDebounceTimers();
         const targetActionCompleted = vi.fn();
