@@ -649,6 +649,96 @@ describe('temporary presets', () => {
         expect(controller.hintStore.state.hint?.step.slug).toBe('firstHint');
     });
 
+    it('saves both parts of a full reset while temporary cancellation is pending', async () => {
+        const options = getTemporaryPresetOptions();
+        const cancellation = createControlledPromise();
+        const controller = new Controller({
+            ...options,
+            hooks: {cancelPreset: () => cancellation.promise},
+        });
+        await controller.runPreset('temporaryPreset');
+        options.onSave.state.mockClear();
+        vi.useFakeTimers({now: NOW_DATE});
+        const reset = controller.resetToDefaultState();
+        try {
+            await vi.runAllTimersAsync();
+            expect(options.onSave.state).toHaveBeenCalledExactlyOnceWith(controller.state.base);
+            expect(options.onSave.progress).toHaveBeenCalledExactlyOnceWith({
+                presetPassedSteps: {},
+                finishedPresets: [],
+            });
+        } finally {
+            cancellation.resolve();
+            await vi.runAllTimersAsync();
+            vi.useRealTimers();
+        }
+        await reset;
+    });
+
+    it('dispatches both reset saves even if a cancellation listener throws', async () => {
+        const options = getTemporaryPresetOptions();
+        const error = new Error('Cancellation failed');
+        const controller = new Controller({
+            ...options,
+            hooks: {
+                cancelPreset: () => {
+                    throw error;
+                },
+            },
+        });
+        await controller.runPreset('temporaryPreset');
+        options.onSave.state.mockClear();
+        vi.useFakeTimers({now: NOW_DATE});
+        try {
+            const reset = expect(controller.resetToDefaultState()).rejects.toBe(error);
+            await vi.runAllTimersAsync();
+            await reset;
+            expect(options.onSave.state).toHaveBeenCalledExactlyOnceWith(controller.state.base);
+            expect(options.onSave.progress).toHaveBeenCalledExactlyOnceWith({
+                presetPassedSteps: {},
+                finishedPresets: [],
+            });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('passes a default preset step started during cancellation of a temporary preset on reset', async () => {
+        const options = getTemporaryPresetOptions();
+        const cancellation = createControlledPromise();
+        const cancelPreset = vi.fn(() => cancellation.promise);
+        const stepPass = vi.fn();
+        const controller = new Controller({
+            ...options,
+            baseState: {enabled: true, availablePresets: [], activePresets: []},
+            customDefaultState: {
+                enabled: true,
+                availablePresets: ['createProject'],
+                activePresets: ['createProject'],
+            },
+            hooks: {cancelPreset, stepPass},
+        });
+        expect(await controller.runPreset('temporaryPreset')).toBe(true);
+
+        const reset = controller.resetToDefaultState();
+        const pass = controller.passStep('openBoard');
+        expect(cancelPreset).toHaveBeenCalledExactlyOnceWith(
+            {preset: 'temporaryPreset'},
+            controller,
+        );
+        cancellation.resolve();
+        await Promise.all([reset, pass]);
+
+        expect(stepPass).toHaveBeenCalledExactlyOnceWith(
+            {preset: 'createProject', step: 'openBoard'},
+            controller,
+        );
+        expect(options.onSave.progress).toHaveBeenLastCalledWith({
+            presetPassedSteps: {createProject: ['openBoard']},
+            finishedPresets: [],
+        });
+    });
+
     it('does not show a hint when its temporary run is cancelled during preparation', async () => {
         const options = getTemporaryPresetOptions();
         const controller = new Controller(options);
@@ -808,6 +898,139 @@ it('resetToDefaultState -> hidden and empty ', async function () {
             finishedPresets: [],
             presetPassedSteps: {},
         },
+    });
+});
+
+describe('full reset during pending operations', () => {
+    const emptyProgress = {presetPassedSteps: {}, finishedPresets: []};
+
+    it.each(['onAction', 'onShowHint'] as const)(
+        'discards a pending %s hint after a full reset',
+        async (passMode) => {
+            const options = getOptions({}, emptyProgress);
+            options.config.presets.createProject.steps[0].passMode = passMode;
+            if (passMode === 'onShowHint') options.customDefaultState = options.baseState;
+            const started = createControlledPromise();
+            const release = createControlledPromise();
+            const controller = new Controller({
+                ...options,
+                dateNow: () => NOW_DATE,
+                hooks: {
+                    beforeShowHint: () => {
+                        started.resolve();
+                        return release.promise;
+                    },
+                },
+            });
+
+            const show = controller.stepElementReached({
+                stepSlug: 'openBoard',
+                element: getAnchorElement(),
+            });
+            await started.promise;
+            await controller.resetToDefaultState();
+            release.resolve();
+            await show;
+
+            expect(options.showHint).not.toHaveBeenCalled();
+            expect(controller.hintStore.state.open).toBe(false);
+            expect(controller.state.progress).toEqual(emptyProgress);
+            expect(options.onSave.progress).toHaveBeenCalledExactlyOnceWith(emptyProgress);
+        },
+    );
+
+    it('does not activate a preset waiting for beforeRunPreset when progress is reset', async () => {
+        const options = getOptions({activePresets: []});
+        const started = createControlledPromise();
+        const release = createControlledPromise();
+        const runPreset = vi.fn();
+        const controller = new Controller({
+            ...options,
+            dateNow: () => NOW_DATE,
+            hooks: {
+                beforeRunPreset: () => {
+                    started.resolve();
+                    return release.promise;
+                },
+                runPreset,
+            },
+        });
+
+        const run = controller.runPreset('createProject');
+        await started.promise;
+        await controller.resetToDefaultState();
+        release.resolve();
+
+        expect(await run).toBe(false);
+        expect(runPreset).not.toHaveBeenCalled();
+        expect(controller.state.base.activePresets).toEqual([]);
+        expect(options.onSave.state).toHaveBeenCalledExactlyOnceWith(controller.state.base);
+    });
+
+    it('ignores a step waiting for the initial progress read', async () => {
+        const options = getOptions();
+        const started = createControlledPromise();
+        const release = createControlledPromise();
+        const stepPass = vi.fn();
+        const controller = new Controller({
+            ...options,
+            dateNow: () => NOW_DATE,
+            getProgressState: () => {
+                started.resolve();
+                return release.promise.then(options.getProgressState);
+            },
+            hooks: {stepPass},
+        });
+
+        const pass = controller.passStep('createSprint');
+        await started.promise;
+        await controller.resetToDefaultState();
+        release.resolve();
+        await pass;
+
+        expect(stepPass).not.toHaveBeenCalled();
+        expect(controller.state.progress).toEqual(emptyProgress);
+        expect(options.onSave.progress).toHaveBeenCalledExactlyOnceWith(emptyProgress);
+    });
+
+    it('does not announce a preset finish that started before the reset', async () => {
+        const options = getOptions();
+        const release = createControlledPromise();
+        const finishPreset = vi.fn();
+        const controller = new Controller({
+            ...options,
+            dateNow: () => NOW_DATE,
+            config: {...options.config, asyncPresets: () => release.promise.then(() => ({}))},
+            hooks: {finishPreset},
+        });
+        await controller.ensureRunning();
+
+        const finish = controller.finishPreset('createProject');
+        await controller.resetToDefaultState();
+        release.resolve();
+
+        expect(await finish).toBe(false);
+        expect(finishPreset).not.toHaveBeenCalled();
+        expect(controller.state.progress).toEqual(emptyProgress);
+    });
+
+    it('keeps progress empty when a finish listener resets it on the last step', async () => {
+        const options = getOptions(
+            {},
+            {presetPassedSteps: {createProject: ['openBoard', 'createSprint']}},
+        );
+        const controller = new Controller({...options, dateNow: () => NOW_DATE});
+        let reset: Promise<void> | undefined;
+        controller.events.subscribe('finishPreset', () => {
+            reset = controller.resetToDefaultState();
+        });
+
+        await controller.passStep('createIssue');
+        expect(reset).toBeDefined();
+        await reset;
+
+        expect(controller.state.progress).toEqual(emptyProgress);
+        expect(options.onSave.progress).toHaveBeenLastCalledWith(emptyProgress);
     });
 });
 

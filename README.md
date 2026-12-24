@@ -466,7 +466,9 @@ If the initial progress load fails, `completeAction()` logs the error and resolv
 
 Once progress is loaded, a new ID is recorded in memory immediately. `completeAction()` resolves after the debounced save is dispatched to `onSave.progress`. Saves run independently and may finish out of order. The host can enforce write order if its storage requires it. A failed save leaves the ID in memory, and reporting it again skips the action write.
 
-Subscribe to `targetActionCompleted` to receive `{actionId, firstCompletion}` for each recorded occurrence. `firstCompletion` is true for the first local registration of an ID. Restoring saved IDs is silent.
+Subscribe to `targetActionCompleted` to receive `{actionId, firstCompletion}` when an action report completes. `firstCompletion` is true for the first local registration of an ID. Restoring saved IDs is silent.
+
+If `resetToDefaultState()` runs while a report is waiting for the initial read or a pending save to be dispatched, the controller drops that report and skips its `targetActionCompleted` event. Reports started after the reset use the cleared progress.
 
 ## Events
 

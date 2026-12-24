@@ -389,6 +389,77 @@ describe('target actions', () => {
         },
     );
 
+    it('ignores a target action waiting for progress when a full reset intervenes', async () => {
+        const release = createControlledPromise();
+        const options = getOptions({}, {completedActions: ['documentCreated']});
+        const targetActionCompleted = vi.fn();
+        const controller = new Controller({
+            ...options,
+            getProgressState: () => release.promise.then(options.getProgressState),
+            hooks: {targetActionCompleted},
+        });
+
+        const previous = controller.completeAction('filterSaved');
+        await controller.resetToDefaultState();
+        release.resolve();
+        await previous;
+
+        const empty = {presetPassedSteps: {}, finishedPresets: []};
+        expect(controller.state.progress).toEqual(empty);
+        expect(options.onSave.progress).toHaveBeenCalledExactlyOnceWith(empty);
+        expect(targetActionCompleted).not.toHaveBeenCalled();
+
+        await controller.completeAction('filterSaved');
+        expect(targetActionCompleted).toHaveBeenCalledExactlyOnceWith(
+            {actionId: 'filterSaved', firstCompletion: true},
+            controller,
+        );
+    });
+
+    it('lets a new action pass the same visible hint after a reset interrupts passStep', async () => {
+        useDebounceTimers();
+        const options = getSharedActionOptions('preset1');
+        const stepPass = vi.fn();
+        const controller = new Controller({
+            ...options,
+            customDefaultState: options.baseState,
+            hooks: {stepPass},
+        });
+        await controller.stepElementReached({stepSlug: 'step1', element: getAnchorElement()});
+        expect(controller.hintStore.state.open).toBe(true);
+
+        const previous = controller.passStep('step1');
+        const reset = controller.resetToDefaultState();
+        const current = controller.completeAction('starDocument');
+        await vi.runAllTimersAsync();
+        await Promise.all([previous, reset, current]);
+
+        expect(stepPass).toHaveBeenCalledExactlyOnceWith(
+            {preset: 'preset1', step: 'step1', source: 'targetAction', actionId: 'starDocument'},
+            controller,
+        );
+        expect(controller.state.progress?.presetPassedSteps).toEqual({preset1: ['step1']});
+    });
+
+    it('ignores an old action event and keeps a new report during a full reset', async () => {
+        useDebounceTimers();
+        const targetActionCompleted = vi.fn();
+        const controller = new Controller({...getOptions(), hooks: {targetActionCompleted}});
+        await controller.loadProgress();
+
+        const previous = controller.completeAction('filterSaved');
+        const reset = controller.resetToDefaultState();
+        const current = controller.completeAction('filterSaved');
+        await vi.runAllTimersAsync();
+        await Promise.all([previous, reset, current]);
+
+        expect(controller.state.progress?.completedActions).toEqual(['filterSaved']);
+        expect(targetActionCompleted).toHaveBeenCalledExactlyOnceWith(
+            {actionId: 'filterSaved', firstCompletion: true},
+            controller,
+        );
+    });
+
     it('logs a failed initial load and retries on the next action without saving an incomplete snapshot', async () => {
         const options = getOptions();
         options.getProgressState.mockRejectedValueOnce(new Error('load failed'));
