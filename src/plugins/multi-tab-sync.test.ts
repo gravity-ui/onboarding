@@ -51,6 +51,45 @@ describe('close hint sync', function () {
             expect(localStorage.getItem('onboarding.plugin-sync.closeHint')).toBe('createSprint');
         });
 
+        it.each([
+            'interrupted',
+            'externalEvent',
+            'elementHidden',
+            'runPreset',
+            'stepPassed',
+        ] as const)('hint closure via %s only syncs completed steps', async (source) => {
+            const plugin = new MultiTabSyncPlugin();
+            const closeHint = vi.fn();
+            const controller = new Controller({
+                ...getOptions(),
+                plugins: [plugin],
+                hooks: {closeHint},
+                dateNow: () => new Date(Date.UTC(2025, 0, 1)),
+            });
+            const element = getAnchorElement();
+            await controller.stepElementReached({
+                stepSlug: 'createSprint',
+                element,
+            });
+            expect(controller.hintStore.state.open).toBe(true);
+
+            if (source === 'elementHidden') {
+                element.remove();
+                controller.stepElementDisappeared('createSprint');
+            } else if (source === 'runPreset') {
+                expect(await controller.runPreset('createQueue')).toBe(true);
+            } else if (source === 'stepPassed') {
+                await controller.passStep('createSprint');
+            } else {
+                controller.closeHint('createSprint', source);
+            }
+
+            expect(closeHint).toHaveBeenCalledOnce();
+            expect(localStorage.getItem(plugin.options.closeHintLSKey)).toBe(
+                source === 'stepPassed' ? 'createSprint' : null,
+            );
+        });
+
         it('custom LS key -> change ls on hint close', async function () {
             const options = getOptions();
             options.plugins = [

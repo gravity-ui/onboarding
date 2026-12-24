@@ -65,8 +65,11 @@ export class MultiTabSyncPlugin implements OnboardingPlugin {
         }
     };
 
-    closeHint = ({hint}: EventsMap['closeHint']) => {
-        if (this.onboardingInstance?.isTemporaryPreset(hint.preset)) {
+    closeHint = ({hint, eventSource}: EventsMap['closeHint']) => {
+        if (
+            (eventSource !== 'closedByUser' && eventSource !== 'stepPassed') ||
+            this.onboardingInstance?.isTemporaryPreset(hint.preset)
+        ) {
             return;
         }
 
