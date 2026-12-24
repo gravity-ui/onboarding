@@ -12,6 +12,12 @@ type StepBySelectorOptions<Steps> = {
 export function getHooks<HintParams, Presets extends string, Steps extends string>(
     controller: Controller<HintParams, Presets, Steps>,
 ) {
+    const useTargetAction = (actionId: string) => {
+        const completeAction = useCallback(() => controller.completeAction(actionId), [actionId]);
+
+        return {completeAction};
+    };
+
     const useOnboardingStep = (step: Steps, readyForHint = true) => {
         const onRefChange = useCallback(
             (node: Element | null) => {
@@ -119,6 +125,7 @@ export function getHooks<HintParams, Presets extends string, Steps extends strin
     };
 
     return {
+        useTargetAction,
         useOnboardingPresets,
         useOnboardingStep,
         useOnboardingHint,

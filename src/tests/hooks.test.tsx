@@ -1,6 +1,7 @@
 import {act, renderHook} from '@testing-library/react';
 import {getHooks} from '../hooks';
 import {Controller} from '../controller';
+import {createOnboarding} from '../index';
 import {getOptions} from './utils';
 
 describe('React Hooks', () => {
@@ -223,5 +224,29 @@ describe('React Hooks', () => {
 
             expect(result.current.setWizardState).toBe(controller.setWizardState);
         });
+    });
+});
+
+describe('useTargetAction', () => {
+    it('binds completion to the current action ID', async () => {
+        const {controller, useTargetAction} = createOnboarding({
+            ...getOptions(),
+            dateNow: () => new Date(0),
+        });
+        const report = vi.spyOn(controller, 'completeAction').mockResolvedValue();
+        const {result, rerender} = renderHook(({actionId}) => useTargetAction(actionId), {
+            initialProps: {actionId: 'exportReport'},
+        });
+        const {completeAction} = result.current;
+
+        rerender({actionId: 'exportReport'});
+        expect(result.current.completeAction).toBe(completeAction);
+        expect(report).not.toHaveBeenCalled();
+        await expect(completeAction()).resolves.toBeUndefined();
+
+        rerender({actionId: 'archiveReport'});
+        expect(report).toHaveBeenCalledTimes(1);
+        await result.current.completeAction();
+        expect(report.mock.calls).toEqual([['exportReport'], ['archiveReport']]);
     });
 });

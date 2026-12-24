@@ -424,15 +424,59 @@ Semantics:
 - If the loaded body's step slugs diverge from the stub's declared steps, an error is logged — routing follows the stub before the load and the body after it.
 - **Failure semantics differ from `asyncPresets**: a failed lazy loader is retried on the next triggering call** — the rejection is not cached, so a transient offline period or a stale chunk URL after a deploy recovers without recreating the controller. Each failure logs an error.
 
+### Target actions
+
+Several steps can share `targetAction: 'exportReport'`. Report that action after the export succeeds. In React, `useTargetAction` binds the ID. Outside React, call `controller.completeAction('exportReport')` directly.
+
+```tsx
+const {controller, useTargetAction} = createOnboarding(onboardingOptions);
+
+function ExportButton() {
+    const {completeAction} = useTargetAction('exportReport');
+
+    async function handleExport() {
+        await exportReport();
+        await completeAction();
+    }
+
+    return <button onClick={handleExport}>Export report</button>;
+}
+```
+
+The controller checks which hint is visible when you call `completeAction()`. With onboarding enabled, a matching pending step in an active preset can pass immediately. Its `stepPass` event includes `source: 'targetAction'` and `actionId`. A Next button that calls `passStep` completes only the step.
+
+- If an export dialog unmounts the button and closes the hint before the export succeeds, the action is recorded. The step stays pending and its hint can appear again when the button returns.
+- With `baseState.enabled` set to `false` or `globalSwitch: 'off'`, reporting an action records it without advancing a step.
+- A step with `passMode: 'onShowHint'` passes when its hint opens. Reporting the action later leaves the hint open without a second `stepPass`.
+
+The controller restores `ProgressState.completedActions` from `progressState` or `getProgressState`. Applying a progress snapshot replaces the action history. An empty or omitted `completedActions` field means no actions are recorded. `resetToDefaultState()` clears action, step and preset progress. Resetting a single preset preserves shared actions.
+
+Await `controller.loadProgress()` to load saved progress before evaluating synchronous promo conditions. This works without starting onboarding.
+
+```ts
+await controller.loadProgress();
+
+const exportPromo = {
+    slug: 'exportGuide',
+    conditions: [() => !controller.hasCompletedAction('exportReport')],
+};
+```
+
+If the initial progress load fails, `completeAction()` logs the error and resolves without recording the action or emitting `targetActionCompleted`. A later successful load only restores saved IDs. Report the action again to record it. For five seconds after a load failure, the controller skips automatic retries when a hint anchor appears. Explicit calls to `loadProgress()` or `completeAction()` can retry immediately.
+
+Once progress is loaded, a new ID is recorded in memory immediately. `completeAction()` resolves after the debounced save is dispatched to `onSave.progress`. Saves run independently and may finish out of order. The host can enforce write order if its storage requires it. A failed save leaves the ID in memory, and reporting it again skips the action write.
+
+Subscribe to `targetActionCompleted` to receive `{actionId, firstCompletion}` for each recorded occurrence. `firstCompletion` is true for the first local registration of an ID. Restoring saved IDs is silent.
+
 ## Events
 
-You can use event system. Available events: `showHint`, `stepPass`, `addPreset`, `beforeRunPreset`, `runPreset`, `finishPreset`, `cancelPreset`, `beforeSuggestPreset`, `stepElementReached`, `beforeShowHint`, `stateChange`, `hintDataChanged`, `closeHint`, `init`, `wizardStateChange`
+You can use event system. Available events: `showHint`, `stepPass`, `targetActionCompleted`, `addPreset`, `beforeRunPreset`, `runPreset`, `finishPreset`, `cancelPreset`, `beforeSuggestPreset`, `stepElementReached`, `beforeShowHint`, `stateChange`, `hintDataChanged`, `closeHint`, `init`, `wizardStateChange`
 
 ```typescript jsx
 controller.events.subscribe('beforeShowHint', callback);
 ```
 
-Callbacks can be async. Some events can cancel target action: `stepElementReached`, `beforeShowHint`, `beforeSuggestPreset`
+Callbacks can be async. Returning `false` from `stepElementReached`, `beforeShowHint` or `beforeSuggestPreset` cancels the corresponding onboarding operation.
 
 ```typescript jsx
 controller.events.subscribe('stepElementReached', async () => {

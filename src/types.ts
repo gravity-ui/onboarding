@@ -33,6 +33,7 @@ export type PresetStep<Steps extends string, HintParams> = {
     description: string;
     placement?: HintPlacement;
     passMode?: 'onAction' | 'onShowHint';
+    targetAction?: string;
     hintParams?: HintParams;
     closeOnElementUnmount?: boolean;
     passRestriction?: 'afterPrevious';
@@ -139,6 +140,7 @@ export type BaseState = {
 export type ProgressState = {
     presetPassedSteps: Record<string, string[]>;
     finishedPresets: string[];
+    completedActions?: string[];
 };
 
 export type ReachElementParams<Presets, Steps> = {
@@ -197,7 +199,10 @@ export type EventsMap<
     Steps extends string = string,
 > = {
     showHint: {preset: Presets; step: Steps};
-    stepPass: {preset: Presets; step: Steps};
+    stepPass: {preset: Presets; step: Steps} & (
+        {source?: undefined; actionId?: undefined} | {source: 'targetAction'; actionId: string}
+    );
+    targetActionCompleted: {actionId: string; firstCompletion: boolean};
     addPreset: {preset: Presets};
     beforeRunPreset: {preset: Presets};
     runPreset: {preset: Presets};

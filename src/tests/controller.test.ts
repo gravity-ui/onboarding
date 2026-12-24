@@ -242,6 +242,93 @@ describe('store api', function () {
 
             expect(options.onSave.progress).toHaveBeenCalledTimes(1);
         });
+
+        it('preserves step and preset updates when the progress save fails', async () => {
+            const options = getOptions();
+            options.dateNow = () => NOW_DATE;
+            const error = new Error('progress save failed');
+            options.onSave.progress.mockRejectedValue(error);
+            const controller = new Controller(options);
+            options.logger.logger.error.mockClear();
+
+            await expect(controller.passStep('createSprint')).resolves.toBeUndefined();
+            expect(controller.state.progress?.presetPassedSteps.createProject).toEqual([
+                'openBoard',
+                'createSprint',
+            ]);
+            await expect(controller.finishPreset('createProject')).resolves.toBe(true);
+            expect(controller.state.progress?.finishedPresets).toContain('createProject');
+
+            await expect(controller.runPreset('createQueue')).resolves.toBe(true);
+            expect(options.onSave.progress).toHaveBeenCalledTimes(2);
+            expect(options.logger.logger.error.mock.calls).toEqual([
+                ['Failed to save onboarding progress', error],
+                ['Failed to save onboarding progress', error],
+            ]);
+        });
+
+        it('dispatches later steps and a full reset while an earlier save is still pending', async () => {
+            const options = getOptions();
+            options.dateNow = () => NOW_DATE;
+            const saving = createControlledPromise();
+            options.onSave.progress.mockReturnValueOnce(saving.promise);
+            const controller = new Controller(options);
+
+            try {
+                await controller.passStep('createSprint');
+                expect(options.onSave.progress).toHaveBeenCalledTimes(1);
+                await controller.passStep('createIssue');
+                expect(options.onSave.progress).toHaveBeenNthCalledWith(2, {
+                    presetPassedSteps: {
+                        createProject: ['openBoard', 'createSprint', 'createIssue'],
+                    },
+                    finishedPresets: ['createProject'],
+                });
+                await controller.completeAction('exportReport');
+                expect(options.onSave.progress).toHaveBeenNthCalledWith(
+                    3,
+                    expect.objectContaining({completedActions: ['exportReport']}),
+                );
+                await controller.resetToDefaultState();
+                expect(options.onSave.progress).toHaveBeenNthCalledWith(4, {
+                    presetPassedSteps: {},
+                    finishedPresets: [],
+                });
+            } finally {
+                saving.resolve();
+            }
+        });
+
+        it('keeps the action and step in memory when their shared save fails', async () => {
+            const options = getOptions();
+            options.dateNow = () => NOW_DATE;
+            options.config.presets.createProject.steps[1].targetAction = 'sprintCreated';
+            const error = new Error('shared save failed');
+            options.onSave.progress.mockRejectedValueOnce(error);
+            const targetActionCompleted = vi.fn();
+            const controller = new Controller({...options, hooks: {targetActionCompleted}});
+            options.logger.logger.error.mockClear();
+            await controller.stepElementReached({
+                stepSlug: 'createSprint',
+                element: getAnchorElement(),
+            });
+
+            await expect(controller.completeAction('sprintCreated')).resolves.toBeUndefined();
+            expect(options.onSave.progress).toHaveBeenCalledExactlyOnceWith({
+                presetPassedSteps: {createProject: ['openBoard', 'createSprint']},
+                finishedPresets: [],
+                completedActions: ['sprintCreated'],
+            });
+            expect(options.logger.logger.error).toHaveBeenCalledExactlyOnceWith(
+                'Failed to save onboarding progress',
+                error,
+            );
+            expect(controller.hasCompletedAction('sprintCreated')).toBe(true);
+            expect(targetActionCompleted).toHaveBeenCalledExactlyOnceWith(
+                {actionId: 'sprintCreated', firstCompletion: true},
+                controller,
+            );
+        });
     });
 });
 
@@ -1057,6 +1144,42 @@ describe('custom default state', () => {
 });
 
 describe('progressState init', function () {
+    it('backs off after failed automatic loads and shares the next attempt', async () => {
+        const options = getOptions();
+        let now = NOW_DATE.getTime();
+        options.dateNow = () => new Date(now);
+        options.getProgressState.mockRejectedValueOnce(new Error('offline'));
+        const controller = new Controller(options);
+        const reach = () =>
+            controller.stepElementReached({stepSlug: 'createSprint', element: getAnchorElement()});
+
+        for (let i = 0; i < 5; i++) await reach();
+        now += 4999;
+        await reach();
+        expect(options.getProgressState).toHaveBeenCalledTimes(1);
+        expect(options.showHint).not.toHaveBeenCalled();
+
+        now += 1;
+        await Promise.all([reach(), reach()]);
+        expect(options.getProgressState).toHaveBeenCalledTimes(2);
+        expect(options.showHint).toHaveBeenCalledTimes(1);
+    });
+
+    it('allows an explicit load during the automatic retry delay', async () => {
+        const options = getOptions();
+        options.dateNow = () => NOW_DATE;
+        options.getProgressState.mockRejectedValueOnce(new Error('offline'));
+        const controller = new Controller(options);
+        const anchor = {stepSlug: 'createSprint', element: getAnchorElement()};
+
+        await controller.stepElementReached(anchor);
+        await controller.loadProgress();
+        await controller.stepElementReached(anchor);
+
+        expect(options.getProgressState).toHaveBeenCalledTimes(2);
+        expect(options.showHint).toHaveBeenCalledTimes(1);
+    });
+
     it('init -> call getProgressState ', async function () {
         const options = getOptions();
 
