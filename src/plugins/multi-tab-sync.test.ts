@@ -52,25 +52,42 @@ describe('close hint sync', function () {
         });
 
         it.each([
-            ['interrupted', null],
-            ['externalEvent', 'createSprint'],
-        ] as const)('programmatic close with %s -> store %s', async (source, expected) => {
+            'interrupted',
+            'externalEvent',
+            'elementHidden',
+            'runPreset',
+            'stepPassed',
+        ] as const)('hint closure via %s only syncs completed steps', async (source) => {
             const plugin = new MultiTabSyncPlugin();
+            const closeHint = vi.fn();
             const controller = new Controller({
                 ...getOptions(),
                 plugins: [plugin],
+                hooks: {closeHint},
                 dateNow: () => new Date(Date.UTC(2025, 0, 1)),
             });
+            const element = getAnchorElement();
             await controller.stepElementReached({
                 stepSlug: 'createSprint',
-                element: getAnchorElement(),
+                element,
             });
             expect(controller.hintStore.state.open).toBe(true);
 
-            controller.closeHint('createSprint', source);
+            if (source === 'elementHidden') {
+                element.remove();
+                controller.stepElementDisappeared('createSprint');
+            } else if (source === 'runPreset') {
+                expect(await controller.runPreset('createQueue')).toBe(true);
+            } else if (source === 'stepPassed') {
+                await controller.passStep('createSprint');
+            } else {
+                controller.closeHint('createSprint', source);
+            }
 
-            expect(controller.hintStore.state.open).toBe(false);
-            expect(localStorage.getItem(plugin.options.closeHintLSKey)).toBe(expected);
+            expect(closeHint).toHaveBeenCalledOnce();
+            expect(localStorage.getItem(plugin.options.closeHintLSKey)).toBe(
+                source === 'stepPassed' ? 'createSprint' : null,
+            );
         });
 
         it('custom LS key -> change ls on hint close', async function () {
